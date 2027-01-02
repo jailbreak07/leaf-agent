@@ -291,13 +291,16 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
       const master = store.actors.get('agent1')!;
       const worker = store.actors.get('del-sim-caafb33c')!;
 
+      let midTurnSnapBeforeAnyUsage: { ctx?: string } = {};
+      let midTurnSnap: { ctx?: string } = {};
       let midTurnEnvelope = '';
       let midTurnEnvelopeBeforeAnyUsage = '';
       let committedMeta: Record<string, unknown> | null = null;
 
       const delegateExec: DelegateExecutor = {
         async runDelegate(_req, onEvent) {
-          // Before any usage event has arrived, worker must NOT report 0/400k.
+          // Before any usage event has arrived, worker telemetry must NOT report 0/400k, and envelope hides ctx.
+          midTurnSnapBeforeAnyUsage = snapshotWorkerTelemetry(worker.id, store, { compactAtTokens: 400_000, env: {} });
           midTurnEnvelopeBeforeAnyUsage = formatChannelEnvelope(
             {
               seq: 101,
@@ -325,6 +328,7 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
           });
 
           // Worker runs `ctx post --to parent --end`, waking Master BEFORE runDelegate finishes / commits messages_meta!
+          midTurnSnap = snapshotWorkerTelemetry(worker.id, store, { compactAtTokens: 400_000, env: {} });
           midTurnEnvelope = formatChannelEnvelope(
             {
               seq: 102,
@@ -396,15 +400,17 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
 
       assert.equal(summary.status, 'completed');
       assert.ok(forwardedEvents.includes('usage'), 'delegate stream usage must reach the transport progress callback');
+      assert.deepEqual(midTurnSnapBeforeAnyUsage, { ctx: 'unknown/400k' });
+      assert.deepEqual(midTurnSnap, { ctx: '285k/400k' });
       assert.equal(
         midTurnEnvelopeBeforeAnyUsage,
-        '<ch:worker id="inbox:agent1:101" from="del-sim-caafb33c" ts="12-19 12:57Z" ctx="unknown/400k" issue="I0101">\nEarly progress ping\n</ch:worker>',
-        'before any telemetry event arrives, must render unknown/400k rather than 0/400k',
+        '<ch:worker id="inbox:agent1:101" from="del-sim-caafb33c" ts="12-19 12:57Z" issue="I0101">\nEarly progress ping\n</ch:worker>',
+        'model-facing <ch:worker> envelope must omit ctx numbers',
       );
       assert.equal(
         midTurnEnvelope,
-        '<ch:worker id="inbox:agent1:102" from="del-sim-caafb33c" ts="12-19 12:57Z" ctx="285k/400k" issue="I0101">\nDone fixing I0101\n</ch:worker>',
-        'when worker posts before messages_meta finalization, Master must see live 285k/400k',
+        '<ch:worker id="inbox:agent1:102" from="del-sim-caafb33c" ts="12-19 12:57Z" issue="I0101">\nDone fixing I0101\n</ch:worker>',
+        'model-facing <ch:worker> envelope must omit ctx numbers even when live telemetry is active',
       );
       assert.ok(committedMeta, 'turn must have committed assistant messages_meta');
       // After commit, live telemetry entry for turn-1 is cleared and committed messages_meta serves the exact value.
@@ -448,6 +454,7 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
         { ctx: '50k/400k' },
       );
 
+      let turn2MidSnap: { ctx?: string } = {};
       let turn2MidEnvelope = '';
       const delegateExec: DelegateExecutor = {
         async runDelegate(_req, onEvent) {
@@ -462,6 +469,7 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
             ts: t2Ts,
           });
           // Worker posts Turn 2 report BEFORE Turn 2 commits messages_meta!
+          turn2MidSnap = snapshotWorkerTelemetry(worker.id, store, { compactAtTokens: 400_000, env: {} });
           turn2MidEnvelope = formatChannelEnvelope(
             {
               seq: 9001,
@@ -538,11 +546,12 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
       });
 
       assert.equal(summary.status, 'completed');
-      assert.match(
-        turn2MidEnvelope,
-        /ctx="310k\/400k"/,
-        `expected Turn 2 live 310k/400k (NOT stale Turn 1 50k/400k), got: ${turn2MidEnvelope}`,
+      assert.deepEqual(
+        turn2MidSnap,
+        { ctx: '310k/400k' },
+        'expected Turn 2 live 310k/400k in backend telemetry (NOT stale Turn 1 50k/400k)',
       );
+      assert.doesNotMatch(turn2MidEnvelope, /\bctx="/, 'model-facing <ch:worker> envelope must omit ctx attribute');
       // After Turn 2 commits, committed 315k/400k is returned.
       assert.deepEqual(
         snapshotWorkerTelemetry(worker.id, store, { compactAtTokens: 400_000, env: {} }),
@@ -602,7 +611,7 @@ describe('Live worker context telemetry for <ch:worker ctx="...">', () => {
       );
       assert.equal(
         coldEnvelope,
-        '<ch:worker id="inbox:agent1:10" from="del-cold" ts="12-19 13:00Z" ctx="unknown/400k">\nCold ping\n</ch:worker>',
+        '<ch:worker id="inbox:agent1:10" from="del-cold" ts="12-19 13:00Z">\nCold ping\n</ch:worker>',
       );
 
       const committedSnap = snapshotWorkerTelemetry('del-committed', store, { compactAtTokens: 200_000, env: {} });

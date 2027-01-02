@@ -79,7 +79,6 @@ export const REQUIRED_BUNDLED_SKILLS = Object.freeze([
   'issue',
   'settings',
   'skill-creator',
-  'trace-xray',
 ]);
 export const REQUIRED_GATEWAY_ASSETS = Object.freeze([
   'chart.umd.js',
@@ -91,7 +90,6 @@ export const REQUIRED_HARNESS_BINS = Object.freeze([
 export const REQUIRED_RUNNER_PROMPTS = Object.freeze([
   'root-system-prompt.md',
   'worker-system-prompt.md',
-  'shared-workspace-guide.md',
 ]);
 export const REQUIRED_LEGAL_NOTICES = Object.freeze([
   Object.freeze({ srcRel: 'LICENSE', dstName: 'LICENSE' }),
@@ -2779,8 +2777,8 @@ export function stageLocalRuntime(outDir = RUNTIME_STAGE_OUT, opts = {}) {
       totalBytes += copiedBins.totalBytes;
     }
 
-    // Preserve system prompt markdown templates (`root-system-prompt.md`, `worker-system-prompt.md`,
-    // `shared-workspace-guide.md`) beside `packages/runner/dist/` so `prompt-builder.ts` never ENOENTs.
+    // Preserve system prompt markdown templates (`root-system-prompt.md`, `worker-system-prompt.md`)
+    // beside `packages/runner/dist/` so `prompt-builder.ts` never ENOENTs.
     if (pkgName === 'runner') {
       const copiedPrompts = stageRunnerPrompts(outDir, runnerPromptsSrcDir);
       fileCount += copiedPrompts.fileCount;

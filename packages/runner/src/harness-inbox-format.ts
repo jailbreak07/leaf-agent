@@ -454,18 +454,44 @@ export function wrapChannelBody(
     ], neutralizeChannelEnvelopeTags(body));
   }
 
-  // 1. CC'd issue messages -> <fyi>
+  const buildFyiAttrs = (
+    fromActor: string,
+    extraAttrs: ReadonlyArray<readonly [string, string | null | undefined]> = [],
+  ): Array<readonly [string, string | null | undefined]> => {
+    const explicitDeliveredTo = nonEmpty(payload.deliveredTo) ?? nonEmpty(payload.delivered_to);
+    const rawRoutedTo = nonEmpty(payload.routedTo) ?? nonEmpty(payload.routed_to);
+    let deliveredToAttr: string | null = explicitDeliveredTo;
+    let routedToAttr: string | null = null;
+    if (rawRoutedTo) {
+      if (!deliveredToAttr && (rawRoutedTo === 'user' || isTrustedOwnerSenderId(rawRoutedTo))) {
+        deliveredToAttr = rawRoutedTo;
+      } else if (rawRoutedTo !== deliveredToAttr) {
+        routedToAttr = rawRoutedTo;
+      }
+    }
+    const needsReplyAttr =
+      payload.needsReply === true || payload.needs_reply === true ? 'true' : null;
+    const rawPrimarySeq = payload.primarySeq ?? payload.primary_seq;
+    const primarySeqAttr =
+      typeof rawPrimarySeq === 'number' && Number.isFinite(rawPrimarySeq) && rawPrimarySeq >= 0
+        ? String(Math.floor(rawPrimarySeq))
+        : nonEmpty(rawPrimarySeq);
+    return [
+      ['id', id],
+      ['from', fromActor],
+      ['ts', ts],
+      ['issue', issueId],
+      ...extraAttrs,
+      ['delivered_to', deliveredToAttr],
+      ['routed_to', routedToAttr],
+      ['needs_reply', needsReplyAttr],
+      ['primary_seq', primarySeqAttr],
+    ];
+  };
+
+  // 1. CC'd issue messages -> self-contained <fyi>
   if (kind === 'issue_say' && payload.cc === true) {
-    return buildEnvelope(
-      'fyi',
-      [
-        ['id', id],
-        ['from', sender || 'unknown'],
-        ['ts', ts],
-        ['issue', issueId],
-      ],
-      body,
-    );
+    return buildEnvelope('fyi', buildFyiAttrs(sender || 'unknown'), body);
   }
 
   // 2. Owner approval card decision -> <ch:owner decision="..."> (or <fyi> for Gateway silent CC)
@@ -477,12 +503,9 @@ export function wrapChannelBody(
     if (payload.cc === true) {
       return buildEnvelope(
         'fyi',
-        [
-          ['id', id],
-          ['from', sender || 'user'],
-          ['ts', ts],
-          ['issue', issueId],
-        ],
+        buildFyiAttrs(sender || 'user', [
+          ['decision', kind === 'issue.approved' ? 'approved' : 'rejected'],
+        ]),
         body,
       );
     }
@@ -554,15 +577,6 @@ export function wrapChannelBody(
     workerId: string,
     extraAttr: [string, string | null | undefined],
   ): string => {
-    const telemetry = snapshotWorkerTelemetry(workerId, opts?.store, {
-      payload,
-      compactAtTokens: opts?.compactAtTokens,
-      settingsPath: opts?.settingsPath,
-      policyFilePath: opts?.policyFilePath,
-      dbPath: opts?.dbPath,
-      env: opts?.env,
-      precomputedCtx: opts?.workerCtx,
-    });
     const renderedBody = isCoordinatorRecipient ? applyWorkerReportOverflowValve(body, id) : body;
     return buildEnvelope(
       'ch:worker',
@@ -570,7 +584,6 @@ export function wrapChannelBody(
         ['id', id],
         ['from', workerId],
         ['ts', ts],
-        ['ctx', telemetry.ctx],
         extraAttr,
       ],
       renderedBody,

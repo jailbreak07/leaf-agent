@@ -76,30 +76,28 @@ export function formatCompactTokenCount(tokens: number): string {
 
 export function formatCompactHintEnvelope(opts: {
   level: EmittableCompactHintLevel;
-  usedTokens: number;
-  capTokens: number;
+  usedTokens?: number;
+  capTokens?: number;
   tsMs?: number;
 }): string {
-  const used = formatCompactTokenCount(opts.usedTokens);
-  const cap = formatCompactTokenCount(opts.capTokens);
   const ts = formatUtcTimestamp(opts.tsMs);
   if (opts.level === 'hint_90') {
     return [
-      `<sys kind="compact_hint" level="90%" used="${used}" cap="${cap}" ts="${ts}">`,
-      `Context usage is at ${used}/${cap} (90%). Finish your current atomic step without starting new work and run \`ctx compact\` now with full evidence fidelity (save \`ctx note\` checkpoints, verify \`--keep\` IDs, and check anti-omission items). Preserve the handoff before the harness compacts the session.`,
+      `<sys kind="compact_hint" urgency="urgent" ts="${ts}">`,
+      'Session history is very long. Finish your current atomic delivery step without starting new work, then run `ctx compact` now to archive completed work with full evidence fidelity (save `ctx note` checkpoints, verify `--keep` IDs, and check anti-omission items) before automatic compaction takes over.',
       '</sys>',
     ].join('\n');
   }
   if (opts.level === 'hint_80') {
     return [
-      `<sys kind="compact_hint" level="80%" used="${used}" cap="${cap}" ts="${ts}">`,
-      `Context usage is at ${used}/${cap} (80%). Run \`ctx compact\` now while ample headroom remains, preserving decisions, exact anchors, ruled-out paths, and next steps.`,
+      `<sys kind="compact_hint" urgency="high" ts="${ts}">`,
+      'Session history is long. After finishing your current atomic delivery step or switching issues, run `ctx compact` to archive completed work while preserving active decisions, exact anchors, ruled-out paths, and next steps.',
       '</sys>',
     ].join('\n');
   }
   return [
-    `<sys kind="compact_hint" level="65%" used="${used}" cap="${cap}" ts="${ts}">`,
-    `Context usage is at ${used}/${cap} (65%). Plan a clean \`ctx compact\` at your next natural breakpoint.`,
+    `<sys kind="compact_hint" ts="${ts}">`,
+    'Session history is growing long. After finishing your current atomic delivery step or between issues, run `ctx compact` to archive completed work while preserving active context.',
     '</sys>',
   ].join('\n');
 }
@@ -159,7 +157,7 @@ export function evaluateContextPressure(
   currentTokens: number,
   contextWindowTokens: number,
   thresholds?: CompactThresholds,
-  opts?: { tsMs?: number; externalCli?: boolean },
+  opts?: { tsMs?: number; externalCli?: boolean; isFirstTurn?: boolean },
 ): ContextPressureEvaluation {
   const t100 =
     thresholds?.auto100Tokens ??
@@ -176,6 +174,9 @@ export function evaluateContextPressure(
   if (!opts?.externalCli && currentTokens >= t100) {
     return { level: 'auto_100', ratio, percent };
   }
+  if (opts?.isFirstTurn) {
+    return { level: 'none', ratio, percent };
+  }
   if (urgent90 > 0 && currentTokens >= urgent90) {
     return {
       level: 'hint_90',
@@ -184,8 +185,6 @@ export function evaluateContextPressure(
       percent,
       hintText: formatCompactHintEnvelope({
         level: 'hint_90',
-        usedTokens: currentTokens,
-        capTokens: t100,
         tsMs: opts?.tsMs,
       }),
     };
@@ -198,8 +197,6 @@ export function evaluateContextPressure(
       percent,
       hintText: formatCompactHintEnvelope({
         level: 'hint_80',
-        usedTokens: currentTokens,
-        capTokens: t100,
         tsMs: opts?.tsMs,
       }),
     };
@@ -212,8 +209,6 @@ export function evaluateContextPressure(
       percent,
       hintText: formatCompactHintEnvelope({
         level: 'hint_65',
-        usedTokens: currentTokens,
-        capTokens: t100,
         tsMs: opts?.tsMs,
       }),
     };
@@ -390,6 +385,7 @@ export function consumeOneShotCompactHint(opts: {
   thresholds?: CompactThresholds;
   tsMs?: number;
   externalCli?: boolean;
+  isFirstTurn?: boolean;
 }): {
   level: CompactHintLevel;
   wireLevel?: CompactWireLevel;
@@ -406,7 +402,7 @@ export function consumeOneShotCompactHint(opts: {
     opts.currentTokens,
     opts.contextWindowTokens ?? thresholds.policyWindow,
     thresholds,
-    { tsMs: opts.tsMs, externalCli: opts.externalCli },
+    { tsMs: opts.tsMs, externalCli: opts.externalCli, isFirstTurn: opts.isFirstTurn },
   );
   const state = opts.externalCli ? emittedCompactHintsByActor.get(opts.scopeKey) : undefined;
   if (state?.boundary === opts.compactBoundary) {

@@ -274,7 +274,7 @@ describe('pi-core invariant engines (freeze, calls, seal, compact, embed, provid
       { seq: 13, targetActorId: 'agent1', senderId: 'worker-2', kind: 'message', refId: 'note7', createdAt: fixedTs, payload: { text: 'Done' } },
       'Done',
     );
-    assert.match(msgWithRef, /^<ch:worker id="inbox:agent1:13" from="worker-2" ts="12-16 06:40Z" ctx="[^"]+">\nDone\n<\/ch:worker>$/);
+    assert.equal(msgWithRef, '<ch:worker id="inbox:agent1:13" from="worker-2" ts="12-16 06:40Z">\nDone\n</ch:worker>');
 
     const legacyPayloadId = formatAgyInboxPromptItem(
       { senderId: 'user', kind: 'note', refId: null, createdAt: fixedTs, payload: { msgId: 'note-legacy-9' } },

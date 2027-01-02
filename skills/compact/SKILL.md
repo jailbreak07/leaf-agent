@@ -9,9 +9,13 @@ description: Hand off context cleanly to a fresh session via ctx compact.
 
 Handoffs auto-expand unfenced `![[<id>]]` and line slices `![[<id>#Lstart-Lend]]` within the 32K-token budget (skipped inside backticks or code fences). Inbox accepts `inbox:<actor>:<seq>` or `inbox:<seq>`; `[[Ixxxx]]` jumps to issues and `![[deliverables/<Ixxxx>/<slug>.html|Title]]` embeds a card. Keep private pins to safe lines.
 
-Start calmly at the **65%** notice (`compact_hint` / `ctx status`, measured against `cap=` in `<sys kind="compact_hint">`) or at a clean milestone before a new phase — do not start a major phase at **80%** or wait until **90%**. At **65%**, **80%**, or **90%**, follow the same **few calm steps** at identical fidelity: (1) save durable findings via `ctx note`, (2) pass decisive `<ch:owner id="...">` (and `<ch:parent id="...">` for Workers) plus checkpoint `note` IDs to `--keep`, (3) run the Pre-Commit Anti-Omission Self-Check, and (4) commit `ctx compact`.
+Run `ctx compact` calmly when receiving a long-history `<sys kind="compact_hint">` or at a clean milestone (after finishing an atomic delivery step or between completed issues). Regardless of hint urgency, follow the same **few calm steps** at identical fidelity: (1) save durable findings via `ctx note`, (2) pass decisive `<ch:owner id="...">` (and `<ch:parent id="...">` for Workers) plus checkpoint `note` IDs to `--keep`, (3) run the Pre-Commit Anti-Omission Self-Check, and (4) commit `ctx compact`.
 
-**Compression target**: Distill to **<= 25%–30% of session history** (strictly **< 35%**). Cut repetition, closed inventories, and raw logs — never cut Owner corrections, active constraints, unresolved failures, or ruled-out dead ends.
+**Multi-issue warm worker tiered compaction**: When a long-lived worker owns or has touched multiple issues across turns, distill by issue state:
+- **`done` / closed issues**: Strip step-by-step tool logs completely, retaining only **1–2 lines of durable module facts** and ruled-out **Why-Not** dead ends (plus cold signpost IDs if deep history is ever needed).
+- **`doing` / open issues**: Preserve full live state, active constraints, verbatim anchors, and Owner/parent quote references (`--keep`).
+
+**Compression target**: Keep handoffs crisp and deduplicated. Cut repetition, closed inventories, and raw logs — never cut Owner corrections, active constraints, unresolved failures, or ruled-out dead ends.
 
 ## Live `<world>` vs. Handoff Scope
 
@@ -108,4 +112,4 @@ EOF
 - [ ] **Exact Anchors**: every `file:line`, CLI command, commit SHA, issue/PR ID, and env fact is verbatim with entry-ID provenance and trigger signposts.
 - [ ] **In-Flight Concurrency**: every active worker ID (with true owner), branch/worktree, wait, timer, and background job states intent and expected receipt (external reviews under `Waiting on`).
 - [ ] **Ruled-Out Dead Ends**: every diagnosed error root cause, **Why-Not** chain, tool-surfaced rule, and unresolved block is preserved verbatim.
-- [ ] **Verification Delta**: executed pass/fail counts vs remaining gates; **<= 25%–30% (< 35%) of history** with single-home deduplication and zero static `<leaf-system-context>` / `<user-profile>` / `<memory>` copies.
+- [ ] **Verification Delta**: executed pass/fail counts vs remaining gates; closed (`done`) issues distilled to 1–2 lines of durable module facts + **Why-Not** dead ends, `doing` issues intact, single-home deduplication, and zero static `<leaf-system-context>` / `<user-profile>` / `<memory>` copies.

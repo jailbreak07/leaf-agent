@@ -1775,7 +1775,7 @@ describe('compact background state control-plane injection, required delegate --
         env: {},
       });
       assert.ok(
-        prompt.includes('ctx delegate <cli|api|auto> --issue <Ixxxx>'),
+        prompt.includes('ctx delegate <harness> --issue <Ixxxx>'),
         `${runtimeMode} coordinator prompt must show required --issue <Ixxxx>`,
       );
       assert.equal(
@@ -1783,7 +1783,6 @@ describe('compact background state control-plane injection, required delegate --
         false,
         `${runtimeMode} coordinator prompt must NOT wrap required --issue in optional brackets`,
       );
-      assert.ok(prompt.includes('`--issue` promotes `todo -> doing`'));
     }
   });
 
@@ -1833,15 +1832,15 @@ describe('compact background state control-plane injection, required delegate --
 
       // Read-only MUST receive read-only Write scope and read-only boundary guidance
       assert.ok(promptRo.includes('- Write scope: read-only (worktree leaf/review; no file edits or commits)'));
-      assert.ok(promptRo.includes('If filesystem-read-only or lacking a `Deliverables dir`, make zero file edits/commits'));
+      assert.ok(promptRo.includes('read-only tasks make zero workspace edits'));
 
       // Scoped worktree MUST receive exact scoped Write scope
       assert.ok(promptScoped.includes('- Write scope: worktree (leaf/review) [scoped: apps/console/**]'));
-      assert.ok(promptScoped.includes('Execute clear, reversible work directly within `Write scope` and `Deliverables dir` below.'));
+      assert.ok(promptScoped.includes('Execute reversible work within your task boundary and `Write scope` below'));
 
       // Full-repo worktree MUST state full repo and commit worktree changes
       assert.ok(promptFull.includes('- Write scope: worktree (leaf/review) [full repo]'));
-      assert.ok(promptFull.includes('In an isolated `worktree`, **`git commit` requested changes** cleanly (no scratch files) for parent review.'));
+      assert.ok(promptFull.includes('In an isolated `worktree`, `git commit` changes cleanly (no scratch files) for `parent` to merge'));
 
       // Non-worktree dir modes + sandboxMode='read_only' override
       assert.equal(
@@ -2368,30 +2367,19 @@ describe('Protocol & compact skill polish', () => {
       env: {},
     });
 
-    // Shared workspace guide & worker prompt contract: ctx inbox --history only (no --take) + --read soon + no ctx sql
-    assert.ok(
-      rootPrompt.includes('`ctx inbox --history` (audits deliveries)'),
-      'root prompt must document ctx inbox --history (audits deliveries)',
-    );
+    // v6 root & worker prompts: no --take, workers use --read now|soon|next, no ctx sql
+    assert.ok(rootPrompt.includes('ctx show <id>'), 'root prompt must document quick state checks');
     assert.equal(rootPrompt.includes('--take'), false, 'root prompt must not advertise ctx inbox --take');
-    assert.ok(
-      workerPrompt.includes('`ctx inbox --history` (audits deliveries)'),
-      'worker prompt must document ctx inbox --history (audits deliveries)',
-    );
     assert.equal(workerPrompt.includes('--take'), false, 'worker prompt must not advertise ctx inbox --take');
-    assert.ok(workerPrompt.includes('--read soon'), 'worker prompt must document --read soon for non-urgent reports');
+    assert.ok(workerPrompt.includes('[--read now|soon|next]'), 'worker prompt must document --read urgency options');
     assert.equal(workerPrompt.includes('ctx sql'), false, 'worker prompt must not expose host-ops ctx sql');
 
-    // Coordinator Carbon v11 prompt: default OSS omits host-ops ctx sql; opted-in host-ops exposes <name>host-ops</name> skill
+    // Coordinator v6 prompt: default OSS omits host-ops ctx sql; opted-in host-ops exposes <name>host-ops</name> skill
     assert.equal(rootPrompt.includes('ctx sql'), false, 'default OSS coordinator prompt must omit host-ops ctx sql');
     assert.ok(hostOpsRootPrompt.includes('<name>host-ops</name>'), 'opted-in host-ops coordinator must receive host-ops skill');
     assert.ok(
       rootPrompt.includes('ctx issue say <Ixxxx> --to user --needs-reply --file -'),
       'coordinator prompt must align with simplified --needs-reply issue say surface',
-    );
-    assert.ok(
-      rootPrompt.includes('`user` is never assigned issues'),
-      'coordinator prompt must state user is never assigned issues',
     );
     assert.equal(rootPrompt.includes('--assignee ID|user'), false, 'prompt must not advertise user on --assignee');
     assert.equal(rootPrompt.includes('--assignee user'), false, 'prompt must not advertise --assignee user');
@@ -2400,10 +2388,10 @@ describe('Protocol & compact skill polish', () => {
     assert.equal(rootPrompt.includes('--notify'), false, 'prompt must drop --notify noise');
     assert.equal(rootPrompt.includes('--needs-decision'), false, 'prompt must drop --needs-decision noise');
 
-    // skills/compact/SKILL.md: calm multi-step 65% compact, strong --keep + <ch:owner id>, restored Pre-Commit Anti-Omission Self-Check
+    // skills/compact/SKILL.md: qualitative (number-free) multi-issue warm worker tiered compact + strong --keep + Pre-Commit Anti-Omission Self-Check
     const compactSkill = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'compact', 'SKILL.md'), 'utf8');
-    assert.ok(compactSkill.includes('65%') && compactSkill.includes('90%'), 'compact SKILL.md must contrast calm 65% vs rushing at 90%');
-    assert.ok(compactSkill.includes('few calm steps'), 'compact SKILL.md must allow taking a few calm steps');
+    assert.equal(/\b(?:65%|80%|90%|cap=T100)\b/.test(compactSkill), false, 'compact SKILL.md must omit mechanical percentage/cap anxiety');
+    assert.ok(compactSkill.includes('Why-Not'), 'compact SKILL.md must document Why-Not dead-end retention for closed issues');
     assert.ok(compactSkill.includes('<ch:owner id="...">'), 'compact SKILL.md must tell actors to pass key <ch:owner id="..."> directly to --keep');
     assert.ok(compactSkill.includes('## Pre-Commit Anti-Omission Self-Check'), 'compact SKILL.md must restore Pre-Commit Anti-Omission Self-Check');
     assert.ok(compactSkill.includes('**Owner Decisions & Redlines**'));
@@ -3145,8 +3133,14 @@ it('restores soft hints across cold runners, including dips and live tool crossi
       assert.equal(result.status, 'completed', result.reason);
       assert.equal(prompts.length, i + 1, 'no extra interrupted segment');
     }
-    assert.deepEqual(prompts.map(p => /<sys kind="compact_hint" level="(\d+)%"/.exec(p)?.[1] ?? '-'),
-      ['-', '65', '-', '80', '-', '-', '90', '-', '-', '80']);
+    assert.deepEqual(
+      prompts.map((p) => {
+        const m = /<sys kind="compact_hint"(?: urgency="(high|urgent)")? ts="/.exec(p);
+        return m ? (m[1] ?? 'soft') : '-';
+      }),
+      ['-', 'soft', '-', 'high', '-', '-', 'urgent', '-', '-', 'high'],
+    );
+    assert.doesNotMatch(prompts.join('\n'), /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
   } finally {
     await admin.close();
     await server.close();

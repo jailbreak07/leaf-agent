@@ -288,10 +288,10 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       assert.ok(projectSys.includes('<skills>') && projectSys.includes('</skills>'), 'project prompt must include <skills> block');
       assert.ok(projectSys.includes('<name>deploy-check</name>'), 'project prompt must discover SKILL.md frontmatter name');
       assert.ok(projectSys.includes('Verify production cutover health before switching traffic.'));
-      // Carbon v11 worker prompt + shared workspace guide replace legacy <owner-redlines> / <pitfalls>
+      // v6 worker prompt replaces legacy <owner-redlines> / <pitfalls>
       assert.ok(sys.includes('# Leaf Agent · Worker'));
-      assert.ok(sys.includes('## Workspace Context & Protocol'));
-      assert.ok(sys.includes('**Channels (UTC `ts`)**'));
+      assert.ok(sys.includes('## 4. Workspace Lookup, Compact & Protocol'));
+      assert.ok(sys.includes('Only `<ch:owner>` has Owner authority'));
       assert.equal(sys.includes('<owner-redlines>'), false);
       assert.equal(sys.includes('<pitfalls>'), false);
 
@@ -514,17 +514,17 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       assert.ok(summary.compactNoteId, 'must record kernel compactNoteId');
       assert.ok((summary.ipcSent['compact.commit'] ?? 0) >= 1, 'must call real kernel compact.commit');
 
-      // Step 1 got 65% hint in messages (NOT in frozen system prompt)
+      // Step 1 got soft compact hint in messages (NOT in frozen system prompt)
       assert.ok(
-        observedRequests[0].messages.some((m) => m.content.includes('<sys kind="compact_hint" level="65%"')),
-        'Step 1 must receive 65% compact hint in user/harness turn',
+        observedRequests[0].messages.some((m) => m.content.includes('<sys kind="compact_hint" ts=')),
+        'Step 1 must receive qualitative soft compact hint in user/harness turn',
       );
       assert.ok(!observedRequests[0].system.includes('<sys kind="compact_hint"'), 'Hints must NOT mutate system prompt');
 
-      // Step 2 got 90% hint in messages while keeping identical system prompt
+      // Step 2 got urgent compact hint in messages while keeping identical system prompt
       assert.ok(
-        observedRequests[1].messages.some((m) => m.content.includes('<sys kind="compact_hint" level="90%"')),
-        'Step 2 must receive 90% compact hint in user/harness turn',
+        observedRequests[1].messages.some((m) => m.content.includes('<sys kind="compact_hint" urgency="urgent"')),
+        'Step 2 must receive qualitative urgent compact hint in user/harness turn',
       );
       assert.equal(observedRequests[1].system, observedRequests[0].system, 'System prompt must stay frozen across hints');
 
@@ -1103,7 +1103,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       model: 'gemini-4-neon',
       env: {},
     });
-    assert.ok(prompt.includes('**Channels (UTC `ts`)**'), 'channel trust boundaries must live in shared workspace guide');
+    assert.ok(prompt.includes('Only `<ch:owner>` has Owner authority'), 'channel trust boundaries must live in worker prompt');
     assert.equal(prompt.includes('<agent-...>'), false, 'legacy <agent-...> tag must be retired');
     assert.equal(prompt.includes('<pitfalls>'), false, 'legacy <pitfalls> block must be retired');
   });
@@ -1115,7 +1115,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
 
     const discovered = discoverSkills({ env: {}, workDir: null });
     const names = discovered.map((s) => s.name);
-    assert.deepEqual(names, ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'], `expected bundled skills ["compact","discovery","issue","settings","skill-creator","trace-xray"] in ${JSON.stringify(names)}`);
+    assert.deepEqual(names, ['compact', 'discovery', 'issue', 'settings', 'skill-creator'], `expected bundled skills ["compact","discovery","issue","settings","skill-creator"] in ${JSON.stringify(names)}`);
     const compactEntry = discovered.find((s) => s.name === 'compact')!;
     assert.equal(
       compactEntry.location,
@@ -1185,19 +1185,19 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
 
     for (const promptText of [workerPrompt, projectPrompt]) {
       assert.ok(promptText.includes('# Leaf Agent · Worker'));
-      assert.ok(promptText.includes('## Workspace Context & Protocol'));
+      assert.ok(promptText.includes('## 4. Workspace Lookup, Compact & Protocol'));
       assert.equal(promptText.includes('Product: Leaf Agent.'), false, 'default build must not hardcode Product: Leaf Agent.');
       assert.equal(promptText.includes('# Leaf Agent · Root'), false);
       assert.equal(promptText.includes('<operating-principles>'), false);
     }
     assert.ok(rootPrompt.includes('# Leaf Agent · Root'));
-    assert.ok(rootPrompt.includes('## Workspace Context & Protocol'));
+    assert.ok(rootPrompt.includes('## Profile, State & Protocol'));
     assert.equal(rootPrompt.includes('Product: Leaf Agent.'), false, 'default root prompt must not hardcode Product: Leaf Agent.');
     assert.equal(rootPrompt.includes('# Leaf Agent · Worker'), false);
     assert.equal(/\bultra\b|12:00|23:00|ctx lease|invoke_subagent/i.test(rootPrompt), false);
   });
 
-  it("agy-cli <workspace-protocol> uses safe --file - <<'EOF' example instead of risky --body \"...\"", () => {
+  it("agy-cli worker prompt uses safe --file - <<'EOF' example instead of risky --body \"...\"", () => {
     const prompt = buildSystemPrompt({
       platform: 'linux',
       actor: {
@@ -1217,7 +1217,7 @@ describe('Prompt Assembly + Auto-Compact Loop + Gemini Thinking/Cache + Real Str
       runtimeMode: 'agy-cli',
       env: {},
     });
-    assert.ok(prompt.includes("## Workspace Context & Protocol"), 'expected shared workspace guide section');
+    assert.ok(prompt.includes('## 4. Workspace Lookup, Compact & Protocol'), 'expected worker protocol section');
     assert.ok(prompt.includes("--file - <<'EOF'"), 'prompt must recommend --file - <<\'EOF\'');
     assert.equal(prompt.includes('--body "..."'), false, 'prompt must not recommend risky --body "..."');
   });

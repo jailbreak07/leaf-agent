@@ -451,8 +451,9 @@ it('rotates the root session after ctx compact --keep with durable pins, reports
   assert.doesNotMatch(texts[6]!, /Original pin|<memory-delta>|test start|test more/);
   assert.match(texts[5]!, /<entry id="inbox:root:\d+" kind="owner"[^>]*>\ntest rotate\n<\/entry>/);
   assert.equal(texts[6]!.match(/test rotate/g)?.length, 1);
-  const hints = texts.map(text => Array.from(text.matchAll(/<sys kind="compact_hint" level="(\d+%)"/g), m => m[1]));
-  assert.deepEqual(hints, [[], ['65%'], ['65%', '80%'], ['65%', '80%', '90%'], ['65%', '80%', '90%'], [], ['65%']]);
+  const hints = texts.map(text => Array.from(text.matchAll(/<sys kind="compact_hint"(?: urgency="(high|urgent)")? ts="/g), m => m[1] ?? 'soft'));
+  assert.deepEqual(hints, [[], ['soft'], ['soft', 'high'], ['soft', 'high', 'urgent'], ['soft', 'high', 'urgent'], [], ['soft']]);
+  assert.doesNotMatch(texts.join('\n'), /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
   const delivered = db.raw.prepare(
     "SELECT ref_id, coalesce(payload ->> 'text', payload ->> 'body') text, payload ->> 'fallback' fallback FROM inbox WHERE target_actor_id='user' AND sender_id='root' ORDER BY seq",
   ).all();
@@ -488,7 +489,8 @@ it('publishes the worker context watermark to its parent and resumes after ctx c
   assert.equal(first.status, 'completed', first.reason);
   assert.equal(root.status, 'completed', root.reason);
   const report = requests[2]!.messages[0]!.content[0]!.text!;
-  assert.match(report, /<ch:worker [^>]*ctx="71k\/100k"[^>]*>\nreport/);
+  assert.match(report, /<ch:worker [^>]*from="child"[^>]*>\nreport/);
+  assert.doesNotMatch(report, /<ch:worker [^>]*ctx="/);
   const compact = await turn('compact', 'child');
   assert.equal(compact.status, 'completed', compact.reason);
   const resumed = await turn('reconnect', 'child');

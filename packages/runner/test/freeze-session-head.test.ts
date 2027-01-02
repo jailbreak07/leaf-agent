@@ -581,8 +581,10 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
       assert.equal(capturedRequests.length, 1);
       const t1Msg0 = capturedRequests[0]!.messages[0]!.content;
       const t1Msg1 = capturedRequests[0]!.messages[1]!.content;
-      assert.match(t1Msg0, /^<ch:worker\b[^>]*ctx="unknown\/[^"]+"/);
-      assert.match(t1Msg1, /^<ch:worker\b[^>]*from="ephemeral-worker-99"[^>]*ctx="unknown\/[^"]+"/);
+      assert.match(t1Msg0, /^<ch:worker\b[^>]*from="worker-sub"/);
+      assert.match(t1Msg1, /^<ch:worker\b[^>]*from="ephemeral-worker-99"/);
+      assert.equal(t1Msg0.includes('ctx='), false);
+      assert.equal(t1Msg1.includes('ctx='), false);
       assert.equal(t1Msg0.includes('scope='), false);
       assert.equal(t1Msg1.includes('scope='), false);
 
@@ -635,7 +637,6 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
         const backups = rows.map((r) => ({ id: r.id, meta: r.meta }));
         for (const r of rows) {
           const parsed = JSON.parse(r.meta) as Record<string, unknown>;
-          assert.ok(typeof parsed.workerCtx === 'string' && parsed.workerCtx.startsWith('unknown/'), 'workerCtx must be snapshotted and persisted');
           assert.equal(parsed.workerScope, undefined, 'workerScope must no longer be persisted');
           delete parsed.renderedEnvelope;
           db.raw.prepare(`UPDATE messages_meta SET meta = ? WHERE id = ?`).run(JSON.stringify(parsed), r.id);
@@ -646,8 +647,8 @@ describe('D16 KV Prefix-Cache invariance: attachment lines & frozen workerCtx re
           peekedInbox: [],
           readTraceBodies: {},
         });
-        assert.equal(legacyHydrated.modelMessages[0]?.content, t1Msg0, 'legacy replay must preserve frozen workerCtx on wait.satisfied targetKind=agent');
-        assert.equal(legacyHydrated.modelMessages[1]?.content, t1Msg1, 'legacy replay must preserve frozen workerCtx on root-received worker message');
+        assert.equal(legacyHydrated.modelMessages[0]?.content, t1Msg0, 'legacy replay must stay byte-identical on wait.satisfied targetKind=agent');
+        assert.equal(legacyHydrated.modelMessages[1]?.content, t1Msg1, 'legacy replay must stay byte-identical on root-received worker message');
         for (const b of backups) {
           db.raw.prepare(`UPDATE messages_meta SET meta = ? WHERE id = ?`).run(b.meta, b.id);
         }

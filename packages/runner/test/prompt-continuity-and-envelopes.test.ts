@@ -631,10 +631,11 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
       .sort();
     assert.deepEqual(
       skillDirs,
-      ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'],
-      `expected all six skills in bundled skills/, got ${JSON.stringify(skillDirs)}`,
+      ['compact', 'discovery', 'issue', 'settings', 'skill-creator'],
+      `expected five default bundled skills in skills/, got ${JSON.stringify(skillDirs)}`,
     );
     assert.equal(fs.existsSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'artifacts')), false, 'standalone skills/artifacts must be deleted');
+    assert.ok(fs.existsSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, '.optional', 'trace-xray', 'SKILL.md')), 'trace-xray must live in skills/.optional/trace-xray');
     assert.ok(fs.existsSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'issue', 'SKILL.md')));
     assert.ok(fs.existsSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'issue', 'references', 'artifacts.md')));
     assert.ok(fs.existsSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'compact', 'SKILL.md')));
@@ -733,8 +734,8 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
     assert.equal(/<user-(?!profile\b)/i.test(compactBody), false, 'skills/compact/SKILL.md must replace legacy <user-*> channel tags with <ch:owner>');
 
     const discovered = discoverSkills({ env: {}, workDir: null });
-    assert.deepEqual(discovered.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']);
-    assert.deepEqual(BUILTIN_FALLBACK_SKILLS.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']);
+    assert.deepEqual(discovered.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator']);
+    assert.deepEqual(BUILTIN_FALLBACK_SKILLS.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator']);
   });
 
   it('tiers Root, Project, and Worker prompts cleanly with Carbon v11 templates, exact ctx CLI reference, and HTML extracted to artifacts skill', () => {
@@ -776,9 +777,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
         ['project', projectPrompt],
         ['worker', workerPrompt],
       ] as const) {
-        assert.ok(prompt.includes('## Workspace Context & Protocol'), `${role} must include shared workspace guide`);
-        assert.ok(prompt.includes('ctx <cmd> --help'), `${role} must include progressive disclosure hint`);
-        assert.ok(prompt.includes('ctx compact'), `${role} must document ctx compact`);
+        assert.ok(prompt.includes('compact'), `${role} must document compact`);
         assert.equal(prompt.includes('--to <user|parent|self'), false, `${role} must NOT advertise nonexistent --to self`);
         assert.equal(prompt.includes('|self|'), false, `${role} must NOT advertise nonexistent self target`);
         assert.equal(prompt.includes('--body TEXT'), false, `${role} must NOT claim --body TEXT across all body-write commands`);
@@ -790,13 +789,8 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
           );
         }
         assert.ok(prompt.includes("--file - <<'EOF'"), `${role} must document --file - <<'EOF'`);
-        assert.ok(prompt.includes('ctx inbox --history'), `${role} must document ctx inbox --history`);
         assert.equal(prompt.includes('--take'), false, `${role} must NOT advertise ctx inbox --take`);
-        assert.ok(prompt.includes('ctx note'), `${role} must document ctx note`);
-        assert.ok(prompt.includes('ctx note friction add'), `${role} must document ctx note friction add`);
         assert.ok(prompt.includes('ctx issue list'), `${role} must document ctx issue list`);
-        assert.ok(prompt.includes('ctx status'), `${role} must document ctx status`);
-        assert.ok(prompt.includes('never `issue set`'), `${role} must clarify -m is never for issue set`);
       }
 
       // Role-specific CLI scoping (root vs worker; legacy project demotes to worker least privilege)
@@ -808,35 +802,28 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
       assert.equal(rootPrompt.includes('--diag'), false, 'default OSS root must omit host-ops --diag');
       assert.equal(workerPrompt.includes('ctx sql'), false, 'worker must omit host-ops ctx sql');
       assert.ok(workerPrompt.includes('--replace-body'), 'worker must document --replace-body');
-      assert.ok(rootPrompt.includes('[--role <role>]'), 'root must document --role');
+      assert.ok(workerPrompt.includes('responder="self"'), 'worker must document responder="self" direct delivery');
+      assert.ok(workerPrompt.includes('<active_peers>'), 'worker must document <active_peers> collision guard');
+      assert.ok(workerPrompt.includes('ctx note friction add'), 'worker must document ctx note friction add');
+      assert.ok(workerPrompt.includes('ctx <cmd> --help'), 'worker must document progressive disclosure hint');
       assert.equal(rootPrompt.includes('--sandbox-mode read_only'), false, 'root must omit legacy --sandbox-mode read_only');
       assert.equal(rootPrompt.includes("Save read-only workers' reports yourself"), false, 'root must omit legacy read-only report boilerplate');
       assert.equal(workerPrompt.includes('ctx note --system-pin'), false, 'ordinary worker must not be advertised ctx note --system-pin');
-      assert.ok(workerPrompt.includes('never use `--pin` or `--system-pin`'), 'ordinary worker must be forbidden from --pin and --system-pin');
       assert.equal(rootPrompt.includes('--need-approval'), false, 'root must retire --need-approval');
       assert.equal(rootPrompt.includes('actor kill|hold|resume|create'), false, 'root must retire ctx actor create');
       assert.equal(rootPrompt.includes('|move|'), false, 'root must retire ctx actor move');
-      assert.ok(rootPrompt.includes('--needs-reply'), 'root must document --needs-reply (I4043)');
+      assert.ok(rootPrompt.includes('--needs-reply'), 'root must document --needs-reply');
       assert.equal(workerPrompt.includes('--need-approval'), false, 'worker must not advertise --need-approval');
-      assert.equal(
-        workerPrompt.replace(/<skills>[\s\S]*?<\/skills>/, '').includes('--needs-reply'),
-        false,
-        'worker role template must not advertise --needs-reply',
-      );
-      assert.ok(rootPrompt.includes('ctx note --pin'));
       assert.ok(!rootPrompt.includes('--system-pin'));
-      assert.ok(rootPrompt.includes('ctx delegate <cli|api|auto> --issue <Ixxxx>'));
-      for (const token of ['--model', '--effort', '--node', '--cap', '<runtimes>', '<remote_nodes>', 'rate_limited']) {
+      assert.ok(rootPrompt.includes('ctx delegate <harness> --issue <Ixxxx>'));
+      for (const token of ['--model', '--effort', '--node', '--worktree', '--assign', '<runtimes>', '<remote_nodes>', '<fyi delivered_to="user">']) {
         assert.ok(rootPrompt.includes(token), token);
       }
       assert.equal(rootPrompt.includes('--goals'), false, 'root must retire --goals');
       assert.equal(rootPrompt.includes('goals="true"'), false, 'root must retire goals="true"');
-      assert.ok(rootPrompt.includes('--worktree-glob'));
-      assert.ok(rootPrompt.includes('ctx wait <worker-id> --register-only'));
-      assert.match(rootPrompt, /git merge <branch>.*test combined edits.*ctx issue close/);
-      assert.ok(rootPrompt.includes('ctx actor hold|resume|kill|set|list'));
-      assert.ok(workerPrompt.includes('never address `user` or sibling workers'), 'worker must forbid addressing user or siblings');
-      assert.ok(workerPrompt.includes('Never run `ctx delegate|actor` or merge into the parent checkout'));
+      assert.match(rootPrompt, /git merge <branch>.*test on the real path before `ctx issue close <Ixxxx>`/);
+      assert.ok(rootPrompt.includes('ctx status'), 'root must document ctx status');
+      assert.ok(workerPrompt.includes('never touch or merge into the parent checkout'));
 
       // Zero legacy patches, zero "Master", zero private issue IDs
       for (const [role, p] of [
@@ -854,7 +841,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
         assert.equal(p.includes('<pitfalls>'), false, `${role} must retire <pitfalls>`);
         assert.equal(/master/i.test(p), false, `${role} must contain zero "Master"`);
         assert.equal(p.includes('<name>artifacts</name>'), false, `${role} must not receive deleted standalone artifacts skill`);
-        assert.ok(p.includes('**Channels (UTC `ts`)**'), `${role} must include channel trust boundaries`);
+        assert.match(p, /Only `<ch:owner>` (?:carries|has) Owner authority/, `${role} must include channel trust boundaries`);
       }
 
       // Root gets [compact, discovery, issue, settings, skill-creator]; Workers (and legacy project rows) get strictly WORKER_ALLOWED_SKILLS ([compact, issue])
@@ -866,7 +853,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
           rootPrompt.includes('<name>settings</name>') && rootPrompt.includes('<name>skill-creator</name>'),
         'root must receive compact + discovery + issue + settings + skill-creator skills',
       );
-      assert.equal((rootPrompt.match(/<skill>/g) ?? []).length, 6, 'root must receive exactly 6 bundled skills');
+      assert.equal((rootPrompt.match(/<skill>/g) ?? []).length, 5, 'root must receive exactly 5 default bundled skills');
       assert.ok(
         workerPrompt.includes('<skills>') &&
           workerPrompt.includes('<name>compact</name>') &&
@@ -890,12 +877,12 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
       assert.equal(workerPrompt.includes('# Leaf Agent · Root'), false);
       assert.equal(workerPrompt.includes('</memory>'), false, 'workers with no pinned notes must omit <memory> block');
       assert.ok(workerPrompt.includes('- Write scope: '));
-      assert.ok(workerPrompt.includes('`compact` calmly at `65%` `compact_hint`'));
+      assert.ok(workerPrompt.includes('On long-history compact hints or between completed issues, run `ctx compact`'));
     });
   });
 
   it('enforces Owner redlines: zero forbidden strings in Root, Project, Worker prompts and bundled SKILL.md files (including worktree paths containing -gemini- and -opus-)', () => {
-    for (const skillName of ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']) {
+    for (const skillName of ['compact', 'discovery', 'issue', 'settings', 'skill-creator']) {
       const skillContent = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, skillName, 'SKILL.md'), 'utf8');
       for (const { label, re } of FORBIDDEN_PATTERNS) {
         assert.equal(
@@ -904,6 +891,14 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
           `Forbidden redline string "${label}" appeared in skills/${skillName}/SKILL.md`,
         );
       }
+    }
+    const optionalTraceXray = fs.readFileSync(path.join(DEFAULT_BUNDLED_SKILLS_DIR, '.optional', 'trace-xray', 'SKILL.md'), 'utf8');
+    for (const { label, re } of FORBIDDEN_PATTERNS) {
+      assert.equal(
+        re.test(optionalTraceXray),
+        false,
+        `Forbidden redline string "${label}" appeared in skills/.optional/trace-xray/SKILL.md`,
+      );
     }
 
     const verifyNoForbiddenPatterns = (skillsDirs: readonly string[]) => {
@@ -965,18 +960,13 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
 
 describe('workspace shell examples', () => {
   for (const platform of ['win32', 'windows', 'linux', 'darwin'] as const) {
-    it(`includes POSIX, Windows PowerShell 5.1, and conditional post tool guidance for ${platform} across roles and runtimes`, () => {
+    it(`includes safe --file - <<'EOF' data-stream guidance and omits legacy post-tool boilerplate for ${platform} across roles and runtimes`, () => {
       for (const role of ['root', 'project', 'worker'] as const) {
         for (const runtimeMode of ['api', 'agy-cli']) {
           const prompt = buildSystemPrompt({
             actor: makeSlimmingActor(role), model: 'test-model', env: {}, platform, runtimeMode,
           });
           assert.ok(prompt.includes("--file - <<'EOF'"));
-          assert.ok(prompt.includes('PowerShell'));
-          assert.ok(prompt.includes('--file "body.txt"'));
-          assert.ok(prompt.includes('CLI/Pi API use `ctx post`; if a `post` tool is exposed'));
-          assert.ok(prompt.includes('`when`/`issue_say`/`replyTo` are native'));
-          assert.ok(prompt.includes('`--idempotency-key` via shell'));
           assert.equal(prompt.includes('API runtimes provide the `post` tool'), false);
           assert.equal(prompt.includes('use `ctx post --when` via shell for timers'), false);
         }
@@ -991,21 +981,21 @@ describe('workspace shell examples', () => {
       path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'discovery', 'worker-guide.md'),
       'utf8',
     );
+    assert.match(rootPrompt, /Defaults to `--return-read soon` adaptive batching/);
+    assert.match(discoveryWorkerGuide, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i);
     for (const [label, text] of [
       ['root', rootPrompt],
       ['worker', workerPrompt],
       ['discovery-worker', discoveryWorkerGuide],
     ] as const) {
-      assert.match(text, /adaptive batch: 2-16 msgs\/2-25m, 8\/15m prior; early wave-end/i, `${label} must describe adaptive soon bounds and early drain`);
       assert.doesNotMatch(text, /8 messages or (?:within )?30m/i, `${label} must not hardcode 8 messages or 30m`);
       assert.doesNotMatch(text, /keeps 30m batching/i, `${label} must not hardcode 30m wait batching`);
     }
-    assert.ok(rootPrompt.includes('`soon` keeps adaptive batching without `--next`'));
   });
 });
 
 describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
-  it('renders Carbon v11 root vs worker prompt tiers, injects <memory> for root ONLY when unpinned, and unlocks compact skill for workers', () => {
+  it('renders v6 root vs worker prompt tiers, injects <memory> for root ONLY when unpinned, and unlocks compact skill for workers', () => {
     const rootPrompt = buildSystemPrompt({ actor: makeRoleActor('root'), model: 'test-model', runtimeMode: 'agy-cli', env: {} });
     const projectPrompt = buildSystemPrompt({
       actor: makeRoleActor('worker', 'actor-project', { kind: 'project' as ActorRecord['kind'] }),
@@ -1017,15 +1007,15 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
 
     for (const coord of [rootPrompt]) {
       assert.ok(coord.includes('# Leaf Agent · Root'));
-      assert.ok(coord.includes('## Orchestrating Workers'));
+      assert.ok(coord.includes('## Warm Worker Clustering & Two Dispatch Actions'));
       assert.ok(coord.includes('</memory>'));
       assert.equal(coord.includes('<epistemic-triage>'), false);
       assert.equal(coord.includes('<settlement-gate>'), false);
       assert.ok(coord.includes('<name>issue</name>'));
       assert.ok(coord.includes('<name>compact</name>'));
       assert.equal(coord.includes('--to <user|parent|self'), false);
-      assert.ok(coord.includes('ctx search "<q>"'));
-      assert.ok(coord.includes('ctx actor hold|resume|kill|set|list'));
+      assert.ok(coord.includes('ctx show <id>'));
+      assert.ok(coord.includes('ctx issue list'));
     }
 
     assert.ok(rootPrompt.includes('ctx post --to user'));
@@ -1038,7 +1028,7 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
     assert.ok(workerPrompt.includes('<name>compact</name>'), 'worker must now have compact skill');
     assert.equal(workerPrompt.includes('--need-approval'), false);
     assert.equal(workerPrompt.includes('ctx note --system-pin'), false);
-    assert.ok(workerPrompt.includes('ctx issue say <Ixxxx> --to parent --file -'));
+    assert.ok(workerPrompt.includes('ctx issue say <id> --to user --file -'));
 
     const artifactsRef = fs.readFileSync(
       path.join(DEFAULT_BUNDLED_SKILLS_DIR, 'issue', 'references', 'artifacts.md'),
@@ -1105,7 +1095,7 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
       { seq: 5, targetActorId: 'agent1', senderId: 'del-worker-1', kind: 'worker_completed', refId: null, createdAt: fixedTs, payload: {} },
       'Done',
     );
-    assert.match(workerDone, /^<ch:worker id="inbox:agent1:5" from="del-worker-1" ts="12-16 06:40Z" ctx="[^"]+">\nDone\n<\/ch:worker>$/);
+    assert.equal(workerDone, '<ch:worker id="inbox:agent1:5" from="del-worker-1" ts="12-16 06:40Z">\nDone\n</ch:worker>');
     assert.equal(workerDone.includes('<harness-cue'), false);
 
     const alertEnv = formatChannelEnvelope(
@@ -1132,7 +1122,7 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
         .run(now, now);
       const store = new ReadOnlyLocalStore({ dbPath, tracesDir });
       try {
-        // Worker at 65% gets <sys kind="compact_hint" level="65%"> (one-shot), NEVER <sys kind="shift_rotation">
+        // Worker at 65% gets qualitative soft <sys kind="compact_hint"> (one-shot), NEVER <sys kind="shift_rotation">
         const worker65Out = augmentDelegateTurnPrompt({
           prompt: 'Do work',
           store,
@@ -1144,7 +1134,8 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
           suggestCompactHint: true,
           compactAtTokens: 100_000,
         });
-        assert.ok(worker65Out.includes('<sys kind="compact_hint" level="65%" used="66k" cap="100k"'));
+        assert.ok(worker65Out.includes('<sys kind="compact_hint" ts='));
+        assert.doesNotMatch(worker65Out, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=|urgency=)/);
         assert.equal(worker65Out.includes('<sys kind="shift_rotation"'), false);
 
         const worker65Repeat = augmentDelegateTurnPrompt({
@@ -1160,7 +1151,7 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
         });
         assert.equal(worker65Repeat, 'Do work');
 
-        // Worker at 90% gets <sys kind="compact_hint" level="90%"> (one-shot), NEVER <sys kind="shift_rotation">
+        // Worker at 90% gets qualitative urgent <sys kind="compact_hint"> (one-shot), NEVER <sys kind="shift_rotation">
         const workerOut = augmentDelegateTurnPrompt({
           prompt: 'Do work',
           store,
@@ -1172,7 +1163,8 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
           suggestCompactHint: true,
           compactAtTokens: 100_000,
         });
-        assert.ok(workerOut.includes('<sys kind="compact_hint" level="90%" used="91k" cap="100k"'));
+        assert.ok(workerOut.includes('<sys kind="compact_hint" urgency="urgent" ts='));
+        assert.doesNotMatch(workerOut, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
         assert.equal(workerOut.includes('<sys kind="shift_rotation"'), false);
 
         // Second call at same 90% level within same compactBoundary is one-shot (no duplicate spam)
@@ -1214,7 +1206,8 @@ describe('Cold-Read Audit Remediation + 120KB Continuity Cap', () => {
           suggestCompactHint: true,
           compactAtTokens: 100_000,
         });
-        assert.ok(projOut.includes('<sys kind="compact_hint" level="80%" used="82k" cap="100k"'));
+        assert.ok(projOut.includes('<sys kind="compact_hint" urgency="high" ts='));
+        assert.doesNotMatch(projOut, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
         assert.ok(projOut.includes('<sys kind="shift_rotation"'));
         assert.equal(projOut.includes('<harness-context-threshold>'), false);
         assert.equal(projOut.includes('<harness-shift-handover-hint>'), false);
@@ -1331,7 +1324,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
 
     // Verify on-disk skills/ frontmatter matches BUILTIN_FALLBACK_SKILLS verbatim
     const onDisk = discoverSkills({ env: {}, workDir: null, bundledSkillsDir: DEFAULT_BUNDLED_SKILLS_DIR });
-    assert.deepEqual(onDisk.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray']);
+    assert.deepEqual(onDisk.map((s) => s.name), ['compact', 'discovery', 'issue', 'settings', 'skill-creator']);
     assert.deepEqual([...WORKER_ALLOWED_SKILLS].sort(), ['compact', 'issue']);
     for (const fallback of BUILTIN_FALLBACK_SKILLS) {
       const disk = onDisk.find((s) => s.name === fallback.name);
@@ -1422,7 +1415,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
     });
     assert.ok(ordWorker.includes('# Leaf Agent · Worker'));
     assert.ok(ordWorker.includes('- Write scope: worktree (leaf/w-ord)'));
-    assert.ok(ordWorker.includes('never use `--pin` or `--system-pin`'));
+    assert.ok(ordWorker.includes('never touch or merge into the parent checkout'));
     assert.equal(ordWorker.includes('ctx note unpin'), false);
     assert.equal(ordWorker.includes('<memory>\n'), false);
 
@@ -1550,7 +1543,8 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
       assert.equal(r2.status, 'completed');
       const p2 = seenPrompts[1]!;
       assert.equal(p2.includes('<leaf-system-context>'), false, 'resumed Turn 2 must omit <leaf-system-context>');
-      assert.ok(p2.includes('<sys kind="compact_hint" level="65%" used="135k" cap="200k"'), 'resumed delegated worker at 67.5% must receive 65% compact_hint');
+      assert.ok(p2.includes('<sys kind="compact_hint" ts='), 'resumed delegated worker crossing soft threshold must receive qualitative compact_hint');
+      assert.doesNotMatch(p2, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
       assert.match(p2, /<ch:parent id="inbox:del-w1:\d+" from="root" ts="\d{2}-\d{2} \d{2}:\d{2}Z">\nFollow-up check\n<\/ch:parent>/);
     } finally {
       await kClient.close();
@@ -1582,26 +1576,31 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
     assert.equal(tProd.warn80Tokens, Math.floor(85_232 * 0.80));
     assert.equal(tProd.urgent90Tokens, Math.floor(85_232 * 0.90));
 
-    // 4. Exact verbatim text & no wire hint on auto_100
+    // 4. Exact verbatim number-free qualitative text & no wire hint on auto_100
     const tsMs = Date.UTC(2026, 11, 16, 7, 5, 0);
     const e65 = evaluateContextPressure(130_000, 200_000, tUnknown, { tsMs });
     assert.equal(e65.level, 'hint_65');
     assert.equal(
       e65.hintText,
-      '<sys kind="compact_hint" level="65%" used="130k" cap="200k" ts="12-16 07:05Z">\nContext usage is at 130k/200k (65%). Plan a clean `ctx compact` at your next natural breakpoint.\n</sys>',
+      '<sys kind="compact_hint" ts="12-16 07:05Z">\nSession history is growing long. After finishing your current atomic delivery step or between issues, run `ctx compact` to archive completed work while preserving active context.\n</sys>',
     );
     const e80 = evaluateContextPressure(160_000, 200_000, tUnknown, { tsMs });
     assert.equal(e80.level, 'hint_80');
     assert.equal(
       e80.hintText,
-      '<sys kind="compact_hint" level="80%" used="160k" cap="200k" ts="12-16 07:05Z">\nContext usage is at 160k/200k (80%). Run `ctx compact` now while ample headroom remains, preserving decisions, exact anchors, ruled-out paths, and next steps.\n</sys>',
+      '<sys kind="compact_hint" urgency="high" ts="12-16 07:05Z">\nSession history is long. After finishing your current atomic delivery step or switching issues, run `ctx compact` to archive completed work while preserving active decisions, exact anchors, ruled-out paths, and next steps.\n</sys>',
     );
     const e90 = evaluateContextPressure(181_000, 200_000, tUnknown, { tsMs });
     assert.equal(e90.level, 'hint_90');
     assert.equal(
       e90.hintText,
-      '<sys kind="compact_hint" level="90%" used="181k" cap="200k" ts="12-16 07:05Z">\nContext usage is at 181k/200k (90%). Finish your current atomic step without starting new work and run `ctx compact` now with full evidence fidelity (save `ctx note` checkpoints, verify `--keep` IDs, and check anti-omission items). Preserve the handoff before the harness compacts the session.\n</sys>',
+      '<sys kind="compact_hint" urgency="urgent" ts="12-16 07:05Z">\nSession history is very long. Finish your current atomic delivery step without starting new work, then run `ctx compact` now to archive completed work with full evidence fidelity (save `ctx note` checkpoints, verify `--keep` IDs, and check anti-omission items) before automatic compaction takes over.\n</sys>',
     );
+    for (const h of [e65.hintText!, e80.hintText!, e90.hintText!]) {
+      assert.doesNotMatch(h, /\b\d+%|\b\d+k\/|\blevel=|\bused=|\bcap=/, 'compact_hint must hide all context token counts and percentages');
+    }
+    assert.equal(evaluateContextPressure(181_000, 200_000, tUnknown, { tsMs, isFirstTurn: true }).level, 'none');
+    assert.equal(evaluateContextPressure(200_000, 200_000, tUnknown, { tsMs, isFirstTurn: true }).level, 'auto_100');
     const e100 = evaluateContextPressure(200_000, 200_000, tUnknown, { tsMs });
     assert.equal(e100.level, 'auto_100');
     assert.equal(e100.hintText, undefined);
@@ -1661,7 +1660,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
           `<ch:owner id="inbox:root:1042" ts="12-16 06:48Z" issue="I1042">\n${rawBody}\n</ch:owner>`,
         );
 
-        // 2. CC -> <fyi>
+        // 2. Self-contained CC -> <fyi> (with delivered_to / routed_to / needs_reply / primary_seq)
         assert.equal(
           formatChannelEnvelope(
             { seq: 1043, targetActorId: 'root', senderId: 'user', kind: 'issue_say', refId: 'I1042', createdAt: fixedTs, payload: { issueId: 'I1042', cc: true } },
@@ -1670,25 +1669,57 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
           ),
           '<fyi id="inbox:root:1043" from="user" ts="12-16 06:48Z" issue="I1042">\nFYI update\n</fyi>',
         );
+        assert.equal(
+          formatChannelEnvelope(
+            {
+              seq: 1044,
+              targetActorId: 'root',
+              senderId: 'del-rw',
+              kind: 'issue_say',
+              refId: 'I1042',
+              createdAt: fixedTs,
+              payload: { issueId: 'I1042', cc: true, deliveredTo: 'user', needsReply: true, primarySeq: 901 },
+            },
+            'Delivered directly to Owner',
+            { actor: root, store: ro },
+          ),
+          '<fyi id="inbox:root:1044" from="del-rw" ts="12-16 06:48Z" issue="I1042" delivered_to="user" needs_reply="true" primary_seq="901">\nDelivered directly to Owner\n</fyi>',
+        );
+        assert.equal(
+          formatChannelEnvelope(
+            {
+              seq: 1045,
+              targetActorId: 'root',
+              senderId: 'user',
+              kind: 'issue_say',
+              refId: 'I1042',
+              createdAt: fixedTs,
+              payload: { issueId: 'I1042', cc: true, routedTo: 'del-rw', primarySeq: 902 },
+            },
+            'Owner replied directly to worker',
+            { actor: root, store: ro },
+          ),
+          '<fyi id="inbox:root:1045" from="user" ts="12-16 06:48Z" issue="I1042" routed_to="del-rw" primary_seq="902">\nOwner replied directly to worker\n</fyi>',
+        );
 
-        // 3. Worker completion -> <ch:worker> with snapshotted ctx="74k/200k" (no scope attribute)
+        // 3. Worker completion -> <ch:worker> omits ctx numbers from model-facing envelope
         assert.equal(
           formatChannelEnvelope(
             { seq: 1049, targetActorId: 'root', senderId: 'del-rw', kind: 'worker_completed', refId: 'I1042', createdAt: fixedTs, payload: { issueId: 'I1042' } },
             'All checks green',
             { actor: root, store: ro },
           ),
-          '<ch:worker id="inbox:root:1049" from="del-rw" ts="12-16 06:48Z" ctx="74k/200k" issue="I1042">\nAll checks green\n</ch:worker>',
+          '<ch:worker id="inbox:root:1049" from="del-rw" ts="12-16 06:48Z" issue="I1042">\nAll checks green\n</ch:worker>',
         );
 
-        // 4. Worker message with no measured telemetry yet -> <ch:worker> with ctx="unknown/200k" (never falsely 0/200k)
+        // 4. Worker message with no measured telemetry yet -> <ch:worker> omits ctx attribute
         assert.equal(
           formatChannelEnvelope(
             { seq: 1050, targetActorId: 'root', senderId: 'del-ro', kind: 'message', refId: null, createdAt: fixedTs, payload: {} },
             'Audit clean',
             { actor: root, store: ro },
           ),
-          '<ch:worker id="inbox:root:1050" from="del-ro" ts="12-16 06:48Z" ctx="unknown/200k">\nAudit clean\n</ch:worker>',
+          '<ch:worker id="inbox:root:1050" from="del-ro" ts="12-16 06:48Z">\nAudit clean\n</ch:worker>',
         );
 
         // 5. wait.satisfied (agent vs issue)
@@ -1698,7 +1729,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
             'Worker exited',
             { actor: root, store: ro },
           ),
-          '<ch:worker id="inbox:root:1051" from="del-rw" ts="12-16 06:48Z" ctx="74k/200k" wait="wait-9">\nWorker exited\n</ch:worker>',
+          '<ch:worker id="inbox:root:1051" from="del-rw" ts="12-16 06:48Z" wait="wait-9">\nWorker exited\n</ch:worker>',
         );
         assert.equal(
           formatChannelEnvelope(
@@ -1812,7 +1843,8 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
           suggestCompactHint: true,
           compactAtTokens: 200_000,
         });
-        assert.ok(resumedWorkerHint.includes('<sys kind="compact_hint" level="80%" used="165k" cap="200k"'));
+        assert.ok(resumedWorkerHint.includes('<sys kind="compact_hint" urgency="high" ts='));
+        assert.doesNotMatch(resumedWorkerHint, /<sys kind="compact_hint"[^>]*(?:level=|used=|cap=)/);
         assert.equal(resumedWorkerHint.includes('<sys kind="shift_rotation"'), false);
 
         // 10. B1 regression: non-owner issue.approved/rejected NEVER emits <ch:owner>, and Owner CC approval -> <fyi>
@@ -1847,7 +1879,7 @@ describe('Universal Context, Delegate Prompts, 65/80/90 Compaction & Channel Env
         );
         assert.equal(
           ccOwnerApproval,
-          '<fyi id="inbox:root:11" from="user" ts="12-16 06:48Z" issue="I9002">\nApproved (CC)\n</fyi>',
+          '<fyi id="inbox:root:11" from="user" ts="12-16 06:48Z" issue="I9002" decision="approved" routed_to="proj-1">\nApproved (CC)\n</fyi>',
         );
 
         // 11. B2 regression: issue.read from user on root & self-post route to <sys>, NEVER <ch:worker>
