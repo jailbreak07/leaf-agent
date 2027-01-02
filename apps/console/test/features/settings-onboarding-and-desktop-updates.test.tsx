@@ -132,6 +132,18 @@ describe("Onboarding CLI scans across route changes", () => {
 			await act(async () => actions()[1]!.click());
 			expect(container.querySelector('[data-mode-tab="custom_api"]')?.getAttribute("aria-selected")).toBe("true");
 		});
+
+		it("opens the onboarding dialog without focusing the deep workspace field", async () => {
+			const api = gateway();
+			await act(async () => root.render(<DesktopOnboardingModal open fetchImpl={api.fetchImpl}
+				onClose={() => root.render(null)} />));
+			await flushUntil(() => container.querySelector('[data-cli-row="cli-codex"] input') !== null);
+
+			const dialog = container.querySelector<HTMLDialogElement>("dialog")!;
+			const scroll = container.querySelector<HTMLElement>(".ldk-onboard-scroll")!;
+			expect(document.activeElement).toBe(dialog.querySelector("header button"));
+			expect(scroll.scrollTop).toBe(0);
+		});
 	});
 
 	afterAll(() => {
