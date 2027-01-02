@@ -109,8 +109,17 @@ export function checkIdempotentInboxDedupInTx(
           ? 'root'
           : null
       : null;
-  const lookupDedup = (sender: string) =>
-    (isIssueSay && isFromOwner && resolvedClientMutationId
+  const lookupDedup = (sender: string) => {
+    if (isIssueSay && isFromOwner && effectiveDedupKey.startsWith('im:')) {
+      // A redelivered IM may arrive after a handoff. Match the original
+      // primary (or receipt) before testing the new recipient's liveness.
+      return ctx.db.raw.prepare(`SELECT seq, target_actor_id FROM inbox
+        WHERE ref_id=? AND sender_id=? AND kind='issue_say' AND dedup_key=?
+          AND (COALESCE(json_extract(payload, '$.cc'), 0) IN (1,'1'))=?
+        ORDER BY seq LIMIT 1`).get(normalizedRefId, sender, effectiveDedupKey, Number(isCcMessage)) as
+        { seq: number; target_actor_id: string } | undefined;
+    }
+    return (isIssueSay && isFromOwner && resolvedClientMutationId
       ? ctx.stmts.stmtSelectIssueReplyByMutation.get(
           normalizedRefId,
           sender,
@@ -119,6 +128,7 @@ export function checkIdempotentInboxDedupInTx(
         )
       : ctx.stmts.stmtSelectInboxByDedupKey.get(targetActorId, effectiveDedupKey, sender)
     ) as { seq: number; target_actor_id: string } | undefined;
+  };
   const pageReply =
     msg.senderId === 'user' &&
     (isIssueSay || msg.kind === 'deliverable_reply') &&

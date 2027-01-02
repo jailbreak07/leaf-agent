@@ -1582,6 +1582,13 @@ describe('Feishu sync poll backoff + Retry-After, target chat fallback + cursor 
       },
     } as unknown as GatewayRoStore;
 
+    const lead = resolveFeishuInboundRoute({
+      text: 'I1: Continue', defaultTargetActorId: 'root',
+      roStore: { ...fakeStore, getIssueById: () => makeWireIssue({ id: 'I1', assignee_id: 'root', lead_actor_id: 'worker-live' }) } as GatewayRoStore,
+    });
+    assert.equal(lead.routeHint.targetActorId, 'worker-live');
+    assert.equal(lead.routeHint.issueReplyRoute, 'assignee');
+
     // Live worker assignee -> routes directly to live worker
     assert.equal(
       resolveFeishuIssueReplyTargetActor(

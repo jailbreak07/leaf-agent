@@ -1,4 +1,4 @@
-import { RESUMABLE_ISSUE_SESSION_SQL } from '../../../../store/src/index.ts';
+import { activeLeadIssues, ownerInboxSqlPredicate, RESUMABLE_ISSUE_SESSION_SQL } from '../../../../store/src/index.ts';
 import { statSync } from 'node:fs';
 import { reviveIdleWorkerInTx } from '../../store/idle-worker-archive.ts';
 import { indexInboxInTx } from '../../store/search-index-writer.ts';
@@ -17,16 +17,8 @@ export function rememberSessionBinding(
     WHERE actor_id=? AND issue_id=?`).run(role, now, actorId, actorId, issueId);
 }
 
-// A promotion can occur while an old turn of this very actor is still
-// running (A -> B -> A). Never transfer authority into that attempt.
 export function canSpeakForIssue(ctx: KernelHandlerContext, issueId: string, actorId: string): boolean {
-  return !!ctx.db.raw.prepare(`SELECT 1 FROM issues i
-    JOIN actor_issue_sessions b ON b.issue_id=i.id AND b.actor_id=i.lead_actor_id
-    JOIN actors a ON a.id=b.actor_id
-    WHERE i.id=? AND b.actor_id=? AND b.role='lead' AND a.kind='worker'
-      AND a.status IN ('idle','running','waiting') AND a.model IS b.bound_model AND a.work_dir IS b.bound_work_dir
-      AND NOT EXISTS (SELECT 1 FROM turn_attempts t WHERE t.actor_id=a.id
-        AND t.status='running' AND t.attempt_id=b.fenced_attempt)`).get(issueId, actorId);
+  return activeLeadIssues(ctx.db.raw, actorId).has(issueId);
 }
 
 function sessionActor(ctx: KernelHandlerContext, issueId: string, actorId: string, now: number) {
@@ -118,9 +110,11 @@ export function changeIssueLead(
     ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(prior) : null;
   const files = db.prepare(`SELECT DISTINCT file_path FROM deliverables WHERE source_kind='issue' AND source_id=?
     AND removed_from_source=0 ORDER BY file_path`).all(issueId).map(row => row.file_path);
-  const refs = db.prepare(`SELECT target_actor_id,seq FROM inbox WHERE ref_id=? AND sender_id='user'
+  const refs = db.prepare(`SELECT target_actor_id,seq FROM inbox WHERE ref_id=? AND ${ownerInboxSqlPredicate()}
     AND kind='issue_say' AND json_valid(payload) AND COALESCE(json_extract(payload,'$.cc'),0)=0
-    ORDER BY seq DESC LIMIT 6`).all(issueId).reverse().map(row => `![[inbox:${row.target_actor_id}:${row.seq}]]`);
+    AND COALESCE(json_extract(payload,'$.messageType'),'') <> 'system_recall_notice'
+    AND COALESCE(json_extract(payload,'$.cancelled'),0)=0 AND deliver_at<=?
+    ORDER BY seq DESC LIMIT 6`).all(issueId, now).reverse().map(row => `![[inbox:${row.target_actor_id}:${row.seq}]]`);
   appendPassiveInbox(ctx, actorId ?? root.id, 'system', 'message', issueId, {
     text: [`Issue ${issueId} · ${kind} · ${prior ?? root.id} → ${actorId ?? root.id}`,
       compact?.summary, ...files, ...refs].filter(Boolean).join('\n'),

@@ -1,6 +1,7 @@
 /** Inbound DingTalk Stream callback parsing, authorization, pairing gate, and dispatch. */
 import type {
   ChannelConnectorScope,
+  GatewayRoStore,
   ImAdapterContext,
   ImInboundMessage,
 } from '../../../../gateway/src/index.ts';
@@ -22,6 +23,7 @@ const EXPLICIT_ISSUE_REF_RE = /\[\[(I\d+)\]\]/i;
 
 export interface DingTalkInboundDeps {
   readonly channel: string;
+  readonly store?: GatewayRoStore;
   readonly config: ResolvedDingTalkConfig;
   readonly apiClient: DingTalkApiClient;
   readonly state: DingTalkAdapterState;
@@ -171,6 +173,7 @@ export async function handleDingTalkStreamCallback(
 
     const explicitIssueMatch = EXPLICIT_ISSUE_REF_RE.exec(text);
     const explicitIssueId = explicitIssueMatch ? explicitIssueMatch[1]!.toUpperCase() : null;
+    const issue = explicitIssueId ? deps.store?.getIssueById(explicitIssueId) : null;
     const connectorScope = deps.getConnectorScope();
 
     const inbound: ImInboundMessage = {
@@ -188,7 +191,8 @@ export async function handleDingTalkStreamCallback(
       ...(explicitIssueId
         ? {
             routeHint: {
-              targetActorId: 'root',
+              targetActorId: issue?.lead_actor_id || issue?.assignee_id || 'root',
+              issueReplyRoute: 'assignee',
               issueId: explicitIssueId,
               readUrgency: 'now',
             },

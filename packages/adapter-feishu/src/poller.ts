@@ -512,6 +512,7 @@ export async function runFeishuInboundPollOnce(
                   ...routeHint,
                   targetActorId: editTargetActorId,
                   issueId: mappedOrigIssue,
+                  issueReplyRoute: 'assignee',
                 };
               }
             }

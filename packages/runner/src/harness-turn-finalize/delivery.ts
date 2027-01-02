@@ -1,4 +1,6 @@
 import { isOwnerInboxMessage } from '../../../platform/src/index.ts';
+import { activeLeadIssues } from '../../../store/src/index.ts';
+import { ownerReplyThread } from '../turn-retry-policy/turn-outcome.ts';
 import type { InboxPostInput } from '../../../kernel/src/index.ts';
 import type { PersistedTurnStep } from '../harness-turn-helpers.ts';
 import { ownerReplyProgress } from '../owner-reply-progress.ts';
@@ -69,7 +71,9 @@ export function planDelivery(
     ? store.inbox.getBySeqs(actor.id, priorPreemptedSeqs, { includeDrained: true })
         .filter(m => !isPassiveCcInboxMessage(m) && isOwnerInboxMessage(m))
     : [];
+  const leadIssues = actor.kind === 'worker' ? activeLeadIssues(store.db, actor.id) : undefined;
   const ownerProgress = ownerReplyProgress({
+    leadIssues,
     store, actor, turnId, leaseEpoch: params.leaseEpoch, startedAt: turnStartedAt,
     inputs: [...priorOwnerInputs, ...peekedInbox], retrySeqs: priorRetry?.inboxSeqs,
     sent: sentSinceTurnStart,
@@ -80,12 +84,12 @@ export function planDelivery(
     !effectiveInterrupted && !effectiveTimedOut && !isOutputTruncated && !retryableFailure &&
     !toolCallDuringHandshake && execOutcome.exitCode === 0;
   const pi = params.controlledPi;
-  const readReply = canRecoverDelivery ? planReadReply(input, outcome, decision) : undefined;
+  const readReply = canRecoverDelivery ? planReadReply(input, outcome, decision, leadIssues) : undefined;
   // Only the upstream reply is eligible. Harness diagnostics, traces of
   // earlier attempts and the synthetic completion label are never answers.
   const plainTextReply = canRecoverDelivery && pi?.result
     ? evaluateApiRootPlainTextFallback({
-        actor, turnId, peekedInbox: readReply?.original ?? peekedInbox,
+        actor, turnId, leadIssues, peekedInbox: readReply?.original ?? peekedInbox,
         ownerProgress: readReply?.original ? undefined : ownerProgress, isHandshake,
         providerKind: pi.providerKind, controlledResponse: true,
         stopReason: pi.result.stopReason, replyText: pi.result.text,
@@ -133,6 +137,10 @@ export function planDelivery(
           m.kind !== 'alarm' && m.kind !== 'idle_sweep' && m.kind !== 'wait.satisfied' && m.kind !== 'issue.read',
       ),
   );
+  const deliveredToOwner = leadIssues?.size && [...sentSinceTurnStart, ...outboundInbox].some(row => {
+    const issue = ownerReplyThread(row);
+    return row.senderId === actor.id && row.kind === 'issue_say' && !!issue && leadIssues.has(issue);
+  });
   let delegateParentFallbackOutbound: InboxPostInput | null = null;
   if (
     isDelegate &&
@@ -148,7 +156,7 @@ export function planDelivery(
     actor.parentId &&
     !endedByCtxPost
   ) {
-    if (!sentToParent && !zeroDeliveryDecision.triggered) {
+    if (!sentToParent && !deliveredToOwner && !zeroDeliveryDecision.triggered) {
       delegateParentFallbackOutbound = {
         targetActorId: actor.parentId, senderId: actor.id, kind: 'message', readUrgency: 'now',
         payload: { text: replyText, delegate: rawCli, exitCode: execOutcome.exitCode },
@@ -257,6 +265,10 @@ export function planDelivery(
     }
 
     const nextAutoContinueCount = priorAutoContinueCount + 1;
+    const leadIssue = turnIssueId ?? (leadIssues?.size === 1 ? leadIssues.keys().next().value : undefined);
+    const finish = leadIssue && leadIssues?.has(leadIssue)
+      ? `Reply on the issue via \`ctx issue say ${leadIssue} --to user\` once finished. Keep this session available for follow-ups.`
+      : 'Report to parent via `ctx post --to parent --end` once finished.';
     return {
       autoContinueCount: nextAutoContinueCount,
       blocked: false,
@@ -278,7 +290,7 @@ export function planDelivery(
           text: `Session rotated cleanly after ctx compact (${targetCompactId}; ` +
             `auto-continue ${nextAutoContinueCount}/${maxAutoContinue}). ` +
             'Continue the unfinished task from <compact-handoff> without repeating completed ' +
-            'side effects, and report to parent via `ctx post --to parent --end` once finished.',
+            'side effects. ' + finish,
         },
       },
     };

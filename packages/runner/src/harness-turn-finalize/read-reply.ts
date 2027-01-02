@@ -61,11 +61,19 @@ function directThread(rows: readonly InboxRecord[]) {
   return { issueId, inboxSeqs: rows.map(row => row.seq).sort((a, b) => a - b) };
 }
 
-export function planReadReply(input: FinalizeHarnessTurnInput, outcome: TurnClassification, decision: RetryDecision) {
+export function planReadReply(
+  input: FinalizeHarnessTurnInput, outcome: TurnClassification, decision: RetryDecision,
+  leadIssues?: ReadonlyMap<string, number>,
+) {
   const { actor, peekedInbox, store, leaseEpoch, controlledPi: pi } = input.params;
   const { disposition, persistedSessionId } = decision;
+  const leadIssue = actor.kind === 'worker'
+    ? peekedInbox.find(row => row.refId !== null && leadIssues?.has(row.refId))?.refId
+    : undefined;
+  const leadEpoch = leadIssue != null ? leadIssues?.get(leadIssue) : undefined;
   if (!pi || pi.result?.stopReason !== 'stop' || !input.isDelegate || input.rawCli !== 'pi' ||
-      input.isHandshake || actor.kind !== 'root' || actor.parentId || actor.id === RELEASE_CANARY_ACTOR_ID ||
+      input.isHandshake || (actor.kind === 'worker' ? !leadEpoch : actor.kind !== 'root' || actor.parentId) ||
+      actor.id === RELEASE_CANARY_ACTOR_ID ||
       !leaseEpoch || !persistedSessionId || !decision.turnSucceeded || disposition.willRetry ||
       disposition.isLiveHeld || disposition.isLiveTerminal || input.priorRetry ||
       input.priorPreemptedUnaddressedSeqs?.length || input.promptTruncations.length ||
@@ -81,11 +89,13 @@ export function planReadReply(input: FinalizeHarnessTurnInput, outcome: TurnClas
   ).get(actor.id, lastClaimedSeq);
   if (lateInbox) return;
   const identity = {
+    ...(leadEpoch ? { leadEpoch } : {}),
     provider: pi.providerKind, model: pi.config.model.id, session: persistedSessionId, compact: input.compactBoundary,
   };
   if (outcome.effectiveToolCallsCount) {
     const thread = directThread(peekedInbox);
-    if (!thread || !verifiedReadSteps(pi, input.stepCollector.getSteps().filter(s => s.kind === 'tool'),
+    if (!thread || (leadEpoch && peekedInbox.some(row => row.kind !== 'issue_say' || row.refId !== thread.issueId ||
+        row.payload.messageType === 'system_recall_notice')) || !verifiedReadSteps(pi, input.stepCollector.getSteps().filter(s => s.kind === 'tool'),
       outcome.execOutcome.toolCallsCount ?? 0)) return;
     return { pending: { ...identity, ...thread }, text: readHintText(thread.issueId, thread.inboxSeqs) };
   }

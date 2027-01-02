@@ -3,6 +3,7 @@ import { formatInboxBody, inboxUploadRefs } from '../../platform/src/inbox-attac
 import { extractInboxPayloadText } from '../../platform/src/inbox-payload.ts';
 import { isOwnerInboxMessage, isSyntheticInboxKind } from '../../platform/src/owner-inbox.ts';
 import type { EmbedResolver, EmbedTargetContent } from './embed.ts';
+import { activeLeadIssues } from './issue-session-sql.ts';
 import { parseJsonObject } from './json.ts';
 import { parseAndNormalizePinScope } from './pinned-notes.ts';
 import { resolveCatEntry } from './queries.ts';
@@ -41,7 +42,7 @@ export function readInboxReference(db: DatabaseSync, seq: number, targetId?: str
 interface EmbedOptions {
   viewerActorId: string;
   env?: NodeJS.ProcessEnv;
-  source?: Pick<InboxRecord, 'senderId' | 'kind' | 'payload'>;
+  source?: Pick<InboxRecord, 'senderId' | 'kind' | 'payload'> & { refId?: string | null };
 }
 
 interface MaterializedMessage {
@@ -138,6 +139,25 @@ function canReadInbox(store: Store, target: string, { viewerActorId, source }: E
   return store.db.prepare('SELECT kind FROM actors WHERE id = ?').get(target)?.kind === 'root';
 }
 
+// A handoff transfers the original Owner words on this issue only. Keep
+// this separate from the inbox-wide grant used by parent-owned pins.
+function canReadIssueQuote(
+  store: Store, row: ReturnType<typeof readInboxReference>, seq: number, { viewerActorId, source }: EmbedOptions,
+): boolean {
+  if (!source?.refId || row?.refId !== source.refId || row.kind !== 'issue_say' || !isOwnerInboxMessage(row) ||
+      row.payload.cc || row.payload.external || row.payload.cancelled || row.payload.messageType === 'system_recall_notice' ||
+      source.payload.cc || source.payload.external || source.payload.messageType === 'system_recall_notice') return false;
+  const epoch = activeLeadIssues(store.db, viewerActorId).get(source.refId);
+  if (epoch === undefined) return false;
+  if (source.kind === 'issue_say' && isOwnerInboxMessage(source)) return true;
+  if (source.senderId === 'system' && source.kind === 'message') {
+    const handoff = source.payload.issueHandoff as Payload | undefined;
+    return handoff?.actorId === viewerActorId && handoff.epoch === epoch && Array.isArray(handoff.refs) &&
+      handoff.refs.includes(`![[inbox:${row.targetActorId}:${seq}]]`);
+  }
+  return canReadInbox(store, source.senderId, { viewerActorId, source }) && source.senderId !== viewerActorId;
+}
+
 function inboxChannel(store: Store, target: string, senderId: string, kind: string, payload: Payload) {
   if (payload.cc === true) return 'fyi';
   if (kind === 'external' || kind.startsWith('external.') || kind.startsWith('watcher.') || payload.external === true) {
@@ -158,9 +178,10 @@ function resolveInbox(store: Store, match: RegExpExecArray, opts: EmbedOptions):
   const explicit = match[1];
   const inboxTarget = store.db.prepare('SELECT target_actor_id FROM inbox WHERE seq = ?').get(seq)?.target_actor_id;
   const target = explicit ?? inboxTarget ?? findMaterializedInboxTarget(store, seq);
-  if (typeof target !== 'string' || !canReadInbox(store, target, opts)) return;
+  if (typeof target !== 'string') return;
   const id = `inbox:${target}:${seq}`;
   const row = readInboxReference(store.db, seq, target);
+  if (!canReadInbox(store, target, opts) && !canReadIssueQuote(store, row, seq, opts)) return;
   const msg = readMaterializedMessage(store, id);
   if (msg && msg.actorId !== target) return;
   if (!row && !msg) return;

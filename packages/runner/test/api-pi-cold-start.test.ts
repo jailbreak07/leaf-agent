@@ -31,7 +31,7 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
   const turn = async (sessionId: string, opts: {
     kind?: 'openai' | 'anthropic' | 'custom'; worker?: boolean; status?: number; external?: boolean;
     sandboxMode?: 'workspace_write' | 'full_access'; blocked?: boolean;
-    hintOnly?: boolean; issue?: string; tool?: { name: string; args: Record<string, unknown> };
+    hintOnly?: boolean; issue?: string; lead?: boolean; tool?: { name: string; args: Record<string, unknown> };
     answer?: string; finish?: string; beforeAnswer?: () => Promise<void>;
   } = {}) => {
     const kind = opts.kind ?? 'custom';
@@ -39,9 +39,10 @@ async function workspace(t: TestContext, extraEnv: NodeJS.ProcessEnv = {}) {
     const model = opts.external ? 'delegate:pi/sample' : 'api:' + kind + '/sample';
     await client.request({ op: 'actor.upsert', actor: { id: actorId, name: actorId,
       kind: opts.worker ? 'worker' : 'root', ...(opts.worker ? { parentId: 'root' } : {}),
+      ...(opts.lead ? { issueRole: 'lead', issueId: opts.issue } : {}),
       workDir, model, status: 'idle' } });
     if (!opts.hintOnly) await client.request({ op: 'inbox.post', message: { targetActorId: actorId,
-      senderId: opts.worker ? 'root' : 'user', kind: opts.issue ? 'issue_say' : 'message',
+      senderId: opts.lead ? 'im:feishu:owner' : opts.worker ? 'root' : 'user', kind: opts.issue ? 'issue_say' : 'message',
       refId: opts.issue, payload: { text: 'test ' + sessionId } } });
     let tool = opts.tool;
     const provider = new PiAiModelProvider({
@@ -104,6 +105,34 @@ it('requires a complete one-to-one match between controlled calls and successful
       [{ ...step, summary: 'cat fact.txt' }], 1), false, command);
   }
 });
+
+for (const read of [false, true]) {
+  it('delivers the controlled lead reply only on the bound issue' + (read ? ' after a verified read' : ''), async t => {
+    const { db, client, workDir, turn, replies, createIssue } = await workspace(t);
+    await client.request({ op: 'actor.upsert', actor: { id: 'root', name: 'Root', kind: 'root', workDir } });
+    await createIssue();
+    await fs.writeFile(path.join(workDir, 'fact.txt'), 'Mango');
+    const result = await turn('question', {
+      worker: true, lead: true, issue: 'I42', ...(read ? { tool: readFile } : {}),
+      answer: read ? 'internal draft' : '<think>private</think>Mango',
+    });
+    assert.equal(result.status, 'completed', result.reason);
+    if (read) {
+      assert.deepEqual(replies(), []);
+      const hint = db.raw.prepare("SELECT * FROM inbox WHERE kind='delivery_hint'").get()!;
+      assert.equal(hint?.target_actor_id, 'worker');
+      assert.equal(hint.ref_id, 'I42');
+      assert.equal(JSON.parse(String(hint.payload)).plainTextReply, true);
+      const next = await turn('reply', { worker: true, hintOnly: true, answer: 'Mango' });
+      assert.equal(next.status, 'completed', next.reason);
+    }
+    assert.deepEqual(replies(), ['Mango']);
+    const sent = db.raw.prepare("SELECT * FROM inbox WHERE sender_id='worker' ORDER BY seq").all();
+    assert.deepEqual(sent.map(row => [row.kind, row.ref_id, row.target_actor_id, row.read_urgency]),
+      [['issue_say', 'I42', 'user', 'now'], ['issue_say', 'I42', 'root', 'next']]);
+    assert.equal(db.raw.prepare("SELECT status FROM actors WHERE id='worker'").get()?.status, 'idle');
+  });
+}
 
 for (const tool of [readFile, catFile]) {
   it('delivers only the controlled reply following a successful ' + tool.name, async t => {

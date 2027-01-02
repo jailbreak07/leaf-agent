@@ -356,7 +356,10 @@ export function evaluateZeroDeliveryGuard(params: {
   let targetActorId: string | null = null;
   let failureScope: 'root_zero' | 'root_owner_masked' | 'delegate_writeback' | 'child_zero' = 'root_zero';
 
-  if (params.isDelegate && !(params.actor.kind === 'root' && !params.actor.parentId)) {
+  // Worker progress is populated only for direct Owner questions on
+  // issues this worker can still speak for. Other work reports to parent.
+  const leadReply = params.actor.kind === 'worker' && params.ownerProgress?.hasOwnerInput === true;
+  if (params.isDelegate && !leadReply && !(params.actor.kind === 'root' && !params.actor.parentId)) {
     if (params.actor.parentId) {
       if (hasUnrecoveredIssueSayFailure) {
         triggered = true;
@@ -375,7 +378,7 @@ export function evaluateZeroDeliveryGuard(params: {
         failureScope = 'delegate_writeback';
       }
     }
-  } else if (params.actor.kind === 'root') {
+  } else if (params.actor.kind === 'root' || leadReply) {
     // Once every direct question is covered, unrelated or recovered tool errors
     // cannot manufacture an alert on another conversation.
     if (hasOwnerInput && !missing.size) return { triggered: false };
@@ -532,7 +535,7 @@ export function evaluateZeroDeliveryGuard(params: {
     alerts: targets.map(({ issueId, seqs }) => ({
       targetActorId,
       senderId: params.actor.id,
-      kind: 'alert',
+      kind: leadReply ? 'issue_say' : 'alert',
       readUrgency: 'now',
       ...(issueId ? { refId: issueId } : {}),
       dedupKey: `zero_delivery_guard:${params.actor.id}:${params.turnId}:${issueId ?? 'main'}`,
@@ -634,7 +637,7 @@ export function evaluateApiWorkerParentFallback(params: {
 }
 
 /**
- * Safe plain-text delivery fallback for API root turns. For hosted models
+ * Safe plain-text delivery fallback for API root and current issue lead turns. For hosted models
  * only accept the response observed on the controlled upstream connection.
  * When a model replies directly to a single unambiguous Owner thread with
  * `stopReason === 'stop'`, zero tool calls/errors, zero prior deliveries, and substantive non-thought
@@ -642,7 +645,7 @@ export function evaluateApiWorkerParentFallback(params: {
  * `turn.zero_delivery_guard` loop.
  *
  * Strictly never fires for:
- * - non-root actors, handshakes, canary, or unverified hosted replies;
+ * - ordinary workers, handshakes, canary, or unverified hosted replies;
  * - turns with any tool call, tool error, `endedByPost`, `compactedByTool`, or prior meaningful delivery;
  * - multi-thread batches or batches containing non-Owner active inputs;
  * - empty, whitespace-only, thinking-only, or raw tool-call/protocol markup text.
@@ -652,6 +655,7 @@ export function evaluateApiRootPlainTextFallback(params: {
   turnId: string;
   providerKind: string;
   providerLocalFree?: boolean;
+  leadIssues?: ReadonlyMap<string, number>;
   controlledResponse?: boolean;
   stopReason: 'stop' | 'tool_calls' | 'length' | 'aborted';
   peekedInbox: readonly InboxRecord[];
@@ -671,7 +675,9 @@ export function evaluateApiRootPlainTextFallback(params: {
   endedByPost?: boolean;
 }): InboxPostInput | null {
   if (
-    params.actor.kind !== 'root' || params.actor.parentId ||
+    (params.actor.kind === 'worker'
+      ? !params.leadIssues?.size || !params.controlledResponse
+      : params.actor.kind !== 'root' || params.actor.parentId) ||
     params.isHandshake ||
     params.actor.id === RELEASE_CANARY_ACTOR_ID ||
     params.stopReason !== 'stop' ||
@@ -713,6 +719,9 @@ export function evaluateApiRootPlainTextFallback(params: {
     (m) => !isPassiveCcInboxMessage(m) && !isSyntheticInboxKind(m.kind),
   );
   if (activeInputs.length === 0) return null;
+  if (params.actor.kind === 'worker' && (!targetThread || !params.leadIssues?.has(targetThread) ||
+      activeInputs.some(row => row.kind !== 'issue_say' || row.refId !== targetThread ||
+        row.targetActorId !== params.actor.id || row.payload.cancelled || row.payload.messageType === 'system_recall_notice'))) return null;
   const ownerThreads = groupOwnerThreads(activeInputs);
   let ownerInputCount = 0;
   for (const rows of ownerThreads.values()) ownerInputCount += rows.length;
