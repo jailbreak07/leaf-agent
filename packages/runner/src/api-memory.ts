@@ -15,7 +15,7 @@ export type MemoryUpdate = ModelMessage & { role: 'user'; apiMemory: ApiMemorySt
 
 function renderPin(note: TraceMemories['included'][number]): string {
   if (isUserProfileTopic(note.topic)) return `<user-profile>\n${note.content}\n</user-profile>`;
-  const line = `- [${note.id}] [${note.scope}] ${note.topic}: ${note.content}`;
+  const line = `- [${note.id}] ${note.topic}: ${note.content}`;
   // The prompt formatter always keeps at least one note, even if oversized.
   return line.length <= 16_000 ? line : line.slice(0, 15_999).toWellFormed() + '…';
 }
@@ -35,7 +35,7 @@ function legacyPins(system: string, pins: PinFingerprint[]): PinFingerprint[] {
   if (profile) old.push({ id: pins.find(pin => pin.profile)?.id ?? 'user-profile', hash: sha256Hex(profile), profile: true });
   const memory = system.match(/\n\n<memory>\n([\s\S]*?)\n<\/memory>/)?.[1];
   for (const line of memory?.split(/\n(?=- (?:\[|\.\.\. \())/) ?? []) {
-    const id = /^- \[([^\]\n]+)\] \[/.exec(line)?.[1];
+    const id = /^- \[([^\]\n]+)\] /.exec(line)?.[1];
     if (id) old.push({ id, hash: sha256Hex(line) });
   }
   return old;

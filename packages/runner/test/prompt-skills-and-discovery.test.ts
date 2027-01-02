@@ -738,4 +738,45 @@ describe('skills resolution priority & BUILTIN_FALLBACK_SKILLS', () => {
     const wsRootSkills = visibleSkills('root', { workDir: tmp, env: {} }).map((s) => s.name);
     assert.ok(wsRootSkills.includes('trace-xray'), 'opted-in workspace trace-xray remains root-visible');
   });
+
+  it('respects roles frontmatter on workspace skills (e.g. roles: [root]) across visibleSkills, readableSkillsForActor, and buildSystemPrompt', (t) => {
+    const tmp = makeRealTmpDir('leaf-skill-roles-fm-');
+    t.after(() => {
+      clearSkillDiscoveryCache();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    const coordWorkDir = path.join(tmp, 'coordinator');
+    const workerWorkDir = path.join(tmp, 'worker-wt');
+    fs.mkdirSync(workerWorkDir, { recursive: true });
+    writeSkillFile(
+      path.join(coordWorkDir, 'skills', 'ops-inline', 'SKILL.md'),
+      ['---', 'name: ops-inline', 'roles: [root]', 'description: Root-only inline roles skill', '---', '# ops-inline'].join('\n') + '\n',
+    );
+    writeSkillFile(
+      path.join(coordWorkDir, 'skills', 'ops-block', 'SKILL.md'),
+      ['---', 'name: ops-block', 'roles:', '  - root', 'description: Root-only YAML list skill', '---', '# ops-block'].join('\n') + '\n',
+    );
+    writeSkillFile(
+      path.join(coordWorkDir, 'skills', 'shared-both', 'SKILL.md'),
+      ['---', 'name: shared-both', 'roles: [root, worker]', 'description: Shared skill for both roles', '---', '# shared-both'].join('\n') + '\n',
+    );
+
+    clearSkillDiscoveryCache();
+    const opts = { workDir: workerWorkDir, coordinatorWorkDir: coordWorkDir, env: {} };
+    const rootVis = visibleSkills('root', opts).map((s) => s.name);
+    assert.ok(rootVis.includes('ops-inline'));
+    assert.ok(rootVis.includes('ops-block'));
+    assert.ok(rootVis.includes('shared-both'));
+
+    const workerVis = visibleSkills('worker', opts).map((s) => s.name);
+    assert.equal(workerVis.includes('ops-inline'), false, 'roles: [root] skill must not leak to worker visibleSkills');
+    assert.equal(workerVis.includes('ops-block'), false, 'block-list roles: root skill must not leak to worker visibleSkills');
+    assert.ok(workerVis.includes('shared-both'), 'roles: [root, worker] skill remains visible to worker');
+
+    const workerReadable = readableSkillsForActor('worker', opts).map((s) => s.name);
+    assert.equal(workerReadable.includes('ops-inline'), false, 'roles: [root] skill must not be mounted readable for workers');
+    assert.equal(workerReadable.includes('ops-block'), false, 'block-list roles: root skill must not be mounted readable for workers');
+    assert.ok(workerReadable.includes('shared-both'));
+  });
 });

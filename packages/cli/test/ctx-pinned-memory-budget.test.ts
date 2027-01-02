@@ -60,12 +60,12 @@ function insertPinnedNote(
 
 function makeExactEntryContent(
   id: string,
-  scope: string,
+  _scope: string,
   topic: string,
   targetEntryChars: number,
   fillChar = 'A',
 ): string {
-  const prefix = `- [${id}] [${scope}] ${topic}: `;
+  const prefix = `- [${id}] ${topic}: `;
   const bodyLen = targetEntryChars - prefix.length;
   assert.ok(bodyLen > 0, `targetEntryChars (${targetEntryChars}) must exceed prefix length (${prefix.length})`);
   return fillChar.repeat(bodyLen);

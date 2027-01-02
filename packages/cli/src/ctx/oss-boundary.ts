@@ -117,7 +117,7 @@ export function renderCtxHelpText(): string {
     '    note [-m TEXT | --file <path|->] [--pin] | pin|unpin|list | friction add|list',
     '    compact [--file <path|-> | -m TEXT]    cancel <wait-*|inbox:N|key|bg-*>',
     '  Orchestrate (Coordinator):',
-    '    delegate <cli|api|auto> ("goal" | --file <path|-> | -m T) --issue Ixxxx [--lead|--candidate|--ephemeral] [--role ROLE] [--sandbox-mode MODE] [--worktree | --worktree-glob G]',
+    '    delegate <cli|api|auto> ("goal" | --file <path|-> | -m T) --issue Ixxxx [--assign] [--sandbox-mode MODE] [--worktree | --worktree-glob G]',
     '      [--sandbox-mode read_only|workspace_write|full_access] (default: full_access, subject to policy)',
     '    actor kill|hold|resume|set|list ...',
     '',

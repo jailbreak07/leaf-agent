@@ -252,6 +252,7 @@ export {
   estimateNoteTokens,
   evaluatePinnedMemoryBudget,
   evaluatePinnedMemoryBudgetForActor,
+  formatPinnedMemoryLine,
   formatUserProfileBlock,
   isActorAuthorizedForAllPinnedAudit,
   isPinnedScopeVisibleToWorkers,

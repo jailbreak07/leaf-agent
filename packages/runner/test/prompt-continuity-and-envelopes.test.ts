@@ -867,6 +867,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
 
       // Root invariants
       assert.ok(rootPrompt.includes('# Leaf Agent · Root'));
+      assert.equal(rootPrompt.includes('(or `fork`)'), false, 'root must not advertise phantom fork command');
       assert.ok(rootPrompt.includes('</memory>'), 'root must include <memory> block');
       assert.equal(rootPrompt.includes('# Leaf Agent · Worker'), false);
       assert.ok(rootPrompt.includes('Hand off context cleanly to a fresh session via ctx compact'));
@@ -874,6 +875,7 @@ describe('Role-tiered System Prompt, Exact ctx CLI Protocol & Bundled Skills (co
 
       // Worker-specific invariants
       assert.ok(workerPrompt.includes('# Leaf Agent · Worker'));
+      assert.equal(workerPrompt.includes('You are a `worker` in a Leaf Agent workspace.'), false, 'worker must not repeat runtime identity line');
       assert.equal(workerPrompt.includes('# Leaf Agent · Root'), false);
       assert.equal(workerPrompt.includes('</memory>'), false, 'workers with no pinned notes must omit <memory> block');
       assert.ok(workerPrompt.includes('- Write scope: '));

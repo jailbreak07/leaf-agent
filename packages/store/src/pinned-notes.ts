@@ -9,6 +9,7 @@ export {
   deriveNoteTopic,
   estimateNoteTokens,
   evaluatePinnedMemoryBudget,
+  formatPinnedMemoryLine,
   formatUserProfileBlock,
   isUserProfileTopic,
   partitionUserProfilePins,
