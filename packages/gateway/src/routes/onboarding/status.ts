@@ -424,7 +424,7 @@ export async function buildOnboardingStatusPayload(ctx: RouteContext, probeWorks
   const inferredProjectRuntime = explicitProjectRuntime
     ? null
     : inferRootRuntimeFromModel(
-        nonEmpty(merged.worker) ?? nonEmpty(merged['model.worker']) ?? nonEmpty(merged['model.project']),
+        nonEmpty(merged.worker) ?? nonEmpty(merged['model.worker']),
       ) ?? inferredRootRuntime;
   const projectRuntime = explicitProjectRuntime ?? inferredProjectRuntime;
   const preferredEnvProvider = normalizeCanonicalProviderKey(

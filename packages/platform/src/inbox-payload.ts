@@ -39,7 +39,7 @@ export function compactInboxMeta(payload: Record<string, unknown>, refId?: strin
     }
   }
   if (Array.isArray(payload.issueIds)) meta.issueIds = payload.issueIds;
-  for (const key of ['cc', 'external', 'dream', 'scheduled']) {
+  for (const key of ['cc', 'external', 'scheduled']) {
     if (typeof payload[key] === 'boolean') meta[key] = payload[key];
   }
   if (payload._schedule !== undefined) meta.scheduled = true;

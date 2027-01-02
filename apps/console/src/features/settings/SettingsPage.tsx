@@ -119,7 +119,7 @@ function parseWireSettings(res: WireSettingsResponse, actorCli: RuntimeMode | nu
 	const fileRoot = pickString(res?.file?.rootModel) ?? "", rawModels = Array.isArray(res?.models) ? res.models.filter((m): m is string => typeof m === "string") : [];
 	const settings = asRecord(res.settings), imports = settings ? asRecord(settings["desktop.imports"]) : prevImports;
 	const nextRoot = (settings ? pickString(settings["model.root"]) : extractStringSetting(res, ["model.root"]) ?? fallbacks?.root) ?? "";
-	const rawWorker = settings ? (settings.worker !== undefined ? settings.worker : settings["model.worker"] !== undefined ? settings["model.worker"] : settings["model.project"]) : extractRawSetting(res, ["worker", "model.worker", "model.project"]);
+	const rawWorker = settings ? (settings.worker !== undefined ? settings.worker : settings["model.worker"]) : extractRawSetting(res, ["worker", "model.worker"]);
 	const nextWorker = pickString(rawWorker) ?? (settings ? "" : fallbacks?.worker ?? ""), nextTool = (settings ? pickString(settings["model.tool"]) : extractStringSetting(res, ["model.tool"]) ?? fallbacks?.tool) ?? "";
 	const credentials = Array.isArray(res.credentials) ? res.credentials.filter((c): c is ProviderCredentialSummary => Boolean(c && typeof c.provider === "string")) : null;
 	const nextProvider = extractStringSetting(res, ["activeProviderKind", "providerKind"]) ?? res.credentials?.find((c) => c?.configured && c.provider)?.provider ?? null;

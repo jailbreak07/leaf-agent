@@ -520,10 +520,14 @@ describe('ctx delegate/spawn/fork --worktree arg parsing & ctx ps filters/collap
       assert.match(allText.stdout, /\bw-closed\b/);
       assert.doesNotMatch(allText.stdout, /pass --all/);
 
-      const projText = await runCtxMain(['ps', '--project', 'proj-a'], { env, cwd: dir });
-      assert.equal(projText.exitCode, 0, projText.stderr);
-      assert.match(projText.stdout, /\bw-idle-stale-1\b/);
-      assert.doesNotMatch(projText.stdout, /pass --all/);
+      const parentText = await runCtxMain(['ps', '--parent', 'proj-a'], { env, cwd: dir });
+      assert.equal(parentText.exitCode, 0, parentText.stderr);
+      assert.match(parentText.stdout, /\bw-idle-stale-1\b/);
+      assert.doesNotMatch(parentText.stdout, /pass --all/);
+
+      const deadProjFlag = await runCtxMain(['ps', '--project', 'proj-a'], { env, cwd: dir });
+      assert.notEqual(deadProjFlag.exitCode, 0);
+      assert.match(deadProjFlag.stderr, /Unknown flag --project/i);
 
       for (const [badArgs, wantExit] of [
         [['ps', '--status', 'bogus'], 1], [['ps', '--status'], 2],
@@ -1657,11 +1661,11 @@ it('routes new delegates immediately after onboarding and advanced settings chan
   await save({ rootRuntime: 'claude-cli', 'model.root': null, onboardingCompleted: true, 'desktop.imports': { codingCliIds: [claude, codex], primaryCodingCliId: claude } });
   await check('delegate:claude');
   await save({ rootRuntime: 'claude-cli', 'model.root': 'sonnet', projectRuntime: 'codex-cli',
-    'model.project': 'gpt-5', worker: 'gpt-5-mini' });
+    'model.worker': 'gpt-5', worker: 'gpt-5-mini' });
   await check('delegate:codex/gpt-5-mini');
   await check('delegate:codex/gpt-5-nano', '--model', 'gpt-5-nano');
-  // saving legacy model.project folds into unified worker instead of being silently shadowed
-  await save({ 'model.project': 'gpt-5' });
+  // saving model.worker folds into unified worker instead of being silently shadowed
+  await save({ 'model.worker': 'gpt-5' });
   await check('delegate:codex/gpt-5');
   await save({ worker: '' });
   await check('delegate:codex');
@@ -1669,7 +1673,7 @@ it('routes new delegates immediately after onboarding and advanced settings chan
   await check('delegate:claude/sonnet');
 
   // switching projectRuntime with stale worker in settings never produces cross-engine illegal models
-  await save({ projectRuntime: 'codex-cli', 'model.project': 'gpt-5.3-codex', worker: 'gpt-5.3-codex' });
+  await save({ projectRuntime: 'codex-cli', 'model.worker': 'gpt-5.3-codex', worker: 'gpt-5.3-codex' });
   await check('delegate:codex/gpt-5.3-codex');
   await save({ projectRuntime: 'claude-cli' });
   await check('delegate:claude/sonnet');

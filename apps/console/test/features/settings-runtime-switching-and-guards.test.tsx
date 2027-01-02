@@ -360,15 +360,14 @@ describe("Worker model reset on project runtime switch", () => {
 		});
 
 		it(
-			"falls back to un-migrated model.project when worker is absent, prefers worker when both " +
-				"exist, and saves only worker",
+			"falls back to model.worker when worker is absent, ignores retired model.project, and saves only worker",
 			async () => {
 			const savedPatches: Record<string, unknown>[] = [];
 			let serverSettings: Record<string, unknown> = {
 				rootRuntime: "api",
 				projectRuntime: "api",
 				"model.root": "gpt-5.4",
-				"model.project": "gpt-5.4-pro",
+				"model.worker": "gpt-5.4-pro",
 			};
 			const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = String(input);
@@ -390,8 +389,9 @@ describe("Worker model reset on project runtime switch", () => {
 			const workerSelect = () => container.querySelector<HTMLSelectElement>('[data-setting-select="worker"]');
 			await flushUntil(() => workerSelect()?.value === "gpt-5.4-pro");
 
-			// Removed shadowed model.project dropdown; legacy model.project hydrates worker select as fallback
+			// Removed shadowed model.project dropdown; model.worker hydrates worker select
 			expect(container.querySelector('[data-setting-select="model.project"]')).toBeNull();
+			expect(workerSelect()?.value).toBe("gpt-5.4-pro");
 			expect(container.textContent).toContain("后台与子任务模型");
 			expect(container.textContent).not.toContain("单次子任务模型");
 

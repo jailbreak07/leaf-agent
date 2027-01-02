@@ -57,7 +57,7 @@ function isAuthoritativeDelegateProvisioner(
   if (!s) return true;
   if (s === actorId) return false;
   const lower = s.toLowerCase();
-  if (lower.startsWith('del-') || lower.startsWith('dream-')) return false;
+  if (lower.startsWith('del-')) return false;
   const senderRow = store?.actors?.get(s);
   if (senderRow) {
     const k = senderRow.kind?.trim().toLowerCase();

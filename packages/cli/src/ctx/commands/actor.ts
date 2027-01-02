@@ -20,7 +20,7 @@ Subcommands:
   hold <actorId> [--off] [--reason TEXT] [--json]
   resume <actorId> [--json]
   set <actorId> [--description TEXT] [--status TEXT | --status-line TEXT] [--json]
-  list [--all] [--project ID] [--status CSV] [--kind CSV] [--json]
+  list [--all] [--status CSV] [--kind CSV] [--json]
 `;
 
 const ACTOR_SET_FLAGS = new Set(['help', 'json', 'description', 'd', 'status', 'status-line']);

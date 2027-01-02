@@ -98,7 +98,7 @@ export async function syncActorsForRuntimeSettings(
   }
   const patchedRootModel = readSettingStr(patch, Object.hasOwn(patch, 'model.root') ? 'model.root' : 'defaultModel');
   const shouldClearRootModel = !patchedRootModel && isExplicitEmptyModelClear(patch);
-  const patchedWorkerModel = readSettingStr(patch, 'worker', 'model.worker', 'model.project') ?? null;
+  const patchedWorkerModel = readSettingStr(patch, 'worker', 'model.worker') ?? null;
   const explicitWorkerModelEmpty = !patchedWorkerModel && isExplicitEmptyWorkerModelClear(patch, false);
   const hasWorkspaceChange =
     Object.prototype.hasOwnProperty.call(patch, 'workspaceDir') &&
@@ -148,7 +148,7 @@ export async function syncActorsForRuntimeSettings(
         : inferredMergedRootRuntime ?? 'api');
 
   const inferredMergedProjectRuntime =
-    inferRootRuntimeFromModel(readSettingStr(mergedSettings, 'worker', 'model.worker', 'model.project')) ??
+    inferRootRuntimeFromModel(readSettingStr(mergedSettings, 'worker', 'model.worker')) ??
     inferredMergedRootRuntime;
   const mergedProjectRuntime =
     effectiveProjectRuntime ??

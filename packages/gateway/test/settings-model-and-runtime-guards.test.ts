@@ -35,7 +35,7 @@ describe("Settings API model normalization and slash-prefixed IDs", () => {
     t.after(gw.cleanup);
     const url = gw.baseUrl + '/api/settings';
     const save = async (value: string) => {
-      const settings = { 'model.root': value, 'model.project': value, worker: value };
+      const settings = { 'model.root': value, 'model.worker': value, worker: value };
       const res = await fetchJson(url, {
         method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ settings }),
       });
@@ -91,7 +91,7 @@ describe("Settings API model normalization and slash-prefixed IDs", () => {
       const { gw, route, save } = await setup(t, provider, model);
       const settings = await save(route);
       for (const key of ['model.root', 'worker']) assert.equal(settings[key], model);
-      assert.equal(Object.hasOwn(settings, 'model.project'), false);
+      assert.equal(Object.hasOwn(settings, 'model.worker'), false);
       assert.equal(gw.gateway.store.getAgent('root')?.model, model);
       for (const requestedCli of ['auto', 'api']) {
         const target = selectDelegateTarget({
@@ -114,14 +114,14 @@ describe("Settings API model normalization and slash-prefixed IDs", () => {
     await chat(t, gw, 'openai', 'openai/gpt-5');
   });
 
-  it('recovers a legacy un-resaved model.project setting into unified worker independently of the root', async (t) => {
+  it('recovers an un-resaved model.worker setting into unified worker independently of the root', async (t) => {
     const { gw } = await setup(t, 'openai', 'gpt-5');
     const diskSettings = JSON.parse(readFileSync(gw.settingsPath, 'utf8'));
-    writeJson(gw.settingsPath, { ...diskSettings, 'model.project': 'api:openai/gpt-4o' });
+    writeJson(gw.settingsPath, { ...diskSettings, 'model.worker': 'api:openai/gpt-4o' });
     const { body, status } = await fetchJson<{ settings: Record<string, string> }>(gw.baseUrl + '/api/settings');
     assert.equal(status, 200);
     assert.equal(body.settings.worker, 'gpt-4o');
-    assert.equal(Object.hasOwn(body.settings, 'model.project'), false);
+    assert.equal(Object.hasOwn(body.settings, 'model.worker'), false);
     const target = selectDelegateTarget({
       requestedCli: 'auto',
       settings: JSON.parse(readFileSync(gw.settingsPath, 'utf8')),
@@ -770,14 +770,14 @@ describe("Onboarding worker model override retention and retirement", () => {
     assert.equal(live.body.settings.worker, undefined);
   });
 
-  it('CLI onboarding clears worker and both fallback keys before auto dispatch', async t => {
+  it('CLI onboarding clears worker and model.worker before auto dispatch', async t => {
     const { settings, onboard, autoModel } = await setup(t, {
       rootRuntime: 'claude-cli', projectRuntime: 'claude-cli', worker: 'claude-sonnet-4-6',
-      'model.worker': 'sonnet', 'model.project': 'opus',
+      'model.worker': 'sonnet',
     });
     await onboard({ settings: { rootRuntime: 'codex-cli', projectRuntime: 'codex-cli', 'model.root': 'gpt-5.4', onboardingCompleted: true } });
     assert.equal(autoModel(), 'delegate:codex/gpt-5.4');
-    for (const key of ['worker', 'model.worker', 'model.project']) assert.equal(settings()[key], undefined);
+    for (const key of ['worker', 'model.worker']) assert.equal(settings()[key], undefined);
   });
 
   it('onboarding compares the background runtime even when the root already uses the target CLI', async t => {
@@ -789,41 +789,39 @@ describe("Onboarding worker model override retention and retirement", () => {
     assert.equal(autoModel(), 'delegate:codex/gpt-5.4');
   });
 
-  it('switching custom API endpoints retires even an unqualified legacy worker model', async t => {
+  it('switching custom API endpoints retires even an unqualified model.worker alias', async t => {
     const { settings, onboard, autoModel } = await setup(t, {
       rootRuntime: 'api', projectRuntime: 'api', activeProviderKind: 'custom',
-      providerBaseUrl: 'http://127.0.0.1:11434/v1', 'model.project': 'old-model',
+      providerBaseUrl: 'http://127.0.0.1:11434/v1', 'model.worker': 'old-model',
     });
     await onboard({ provider: 'custom', baseUrl: 'http://127.0.0.1:1234/v1', model: 'new-model' });
     assert.equal(autoModel(), 'api:custom/new-model');
-    assert.equal(settings()['model.project'], undefined);
+    assert.equal(settings()['model.worker'], undefined);
   });
 
-  it('leaf settings reports a single worker value for legacy get, set and reset', async t => {
-    const { gw, settings } = await setup(t, { 'model.project': 'sonnet' });
+  it('leaf settings manages canonical worker value and rejects retired model.project', async t => {
+    const { gw, settings } = await setup(t, { 'model.worker': 'sonnet' });
     const cli = async (...args: string[]) => {
       const { stdout } = await promisify(execFile)(process.execPath, [
         path.resolve(import.meta.dirname, '../../cli/bin/leaf.mjs'), 'settings', ...args,
       ], { env: { HOME: gw.dir, LEAF_DATA_DIR: gw.dir, LEAF_GATEWAY_BASE_URL: gw.baseUrl } });
       return JSON.parse(stdout);
     };
-    assert.deepEqual(await cli('set', 'model.project=claude-sonnet-4-6'), {
+    assert.deepEqual(await cli('set', 'worker=claude-sonnet-4-6'), {
       offline: false, before: { worker: 'sonnet' }, after: { worker: 'claude-sonnet-4-6' },
     });
-    assert.equal(settings()['model.project'], undefined);
-    assert.deepEqual((await cli('get', 'model.project')).settings, { worker: 'claude-sonnet-4-6' });
-    assert.deepEqual(await cli('set', 'worker=opus', 'model.project=sonnet'), {
-      offline: false, before: { worker: 'claude-sonnet-4-6' }, after: { worker: 'opus' },
-    });
-    assert.deepEqual(await cli('reset', 'model.project'), {
-      offline: false, before: { worker: 'opus' }, after: { worker: null },
+    assert.equal(settings()['model.worker'], undefined);
+    assert.deepEqual((await cli('get', 'worker')).settings, { worker: 'claude-sonnet-4-6' });
+    await assert.rejects(() => cli('set', 'model.project=sonnet'), /Unsupported setting/i);
+    assert.deepEqual(await cli('reset', 'worker'), {
+      offline: false, before: { worker: 'claude-sonnet-4-6' }, after: { worker: null },
     });
     assert.equal(settings().worker, undefined);
 
     await gw.gateway.close();
-    writeJson(gw.settingsPath, { 'model.project': 'sonnet' });
-    assert.deepEqual(await cli('get', 'worker', 'model.project'), { offline: true, settings: { worker: 'sonnet' } });
-    assert.deepEqual(settings(), { 'model.project': 'sonnet' });
+    writeJson(gw.settingsPath, { 'model.worker': 'sonnet' });
+    assert.deepEqual(await cli('get', 'worker'), { offline: true, settings: { worker: 'sonnet' } });
+    assert.deepEqual(settings(), { 'model.worker': 'sonnet' });
   });
 
   it('reads and saves model.tool, syncing policy.roleModels.tool only', async (t) => {

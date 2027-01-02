@@ -1522,17 +1522,6 @@ describe('Security & RO cache consistency regressions', () => {
       assert.equal(w1PsLim1.actors.length, 1);
       assert.ok(['agent1', 'proj-1', 'worker-1'].includes(w1PsLim1.actors[0]!.id));
 
-      // Forbidden projectFilter on actor.ps -> PERMISSION_DENIED
-      await assert.rejects(
-        () =>
-          client.request({
-            op: 'actor.ps',
-            callerActorId: 'worker-1',
-            filter: { projectFilter: 'proj-2' },
-          } as never),
-        /PERMISSION_DENIED/,
-      );
-
       // 4. Legacy project proj-1 receives same least-privilege visibility (cannot see worker-1, worker-2, proj-2)
       const proj1List = await client.request<{ actors: Array<{ id: string }> }>({
         op: 'actor.list',

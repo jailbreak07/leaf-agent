@@ -269,7 +269,7 @@ const LEADING_STRAY_THOUGHT_CLOSE_RE =
 const UNCLOSED_THOUGHT_TAG_RE =
   /<(?:think|thought|thinking|reasoning)\b[^>]*>[\s\S]*$|<\|(?:thought|thinking|think)\|>[\s\S]*$/i;
 const RAW_INTERNAL_PROTOCOL_OR_TOOL_RE =
-  /<\|?\/?(?:analysis|tool_calls?|function_calls?|invoke|ch:(?:owner|parent|worker|dream|external)|world|world-delta|sys|compact-handoff|leaf-system-context|memory|recovery-notice)\b/i;
+  /<\|?\/?(?:analysis|tool_calls?|function_calls?|invoke|ch:(?:owner|parent|worker|external)|world|world-delta|sys|compact-handoff|leaf-system-context|memory|recovery-notice)\b/i;
 
 function containsToolCallJson(text: string): boolean {
   const first = text.search(/[\[{]/);

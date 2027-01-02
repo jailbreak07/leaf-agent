@@ -20,7 +20,7 @@ export const DEFAULT_NODE_DISPATCH_CANARY_ACTOR_KINDS: readonly NodeDispatchCana
 
 export type RuntimePolicySelector = 'default' | 'sticky-hrw' | 'schedule-window';
 export type NodeDispatchMode = 'off' | 'shadow' | 'canary' | 'active';
-export type NodeDispatchCanaryActorKind = 'root' | 'project' | 'worker' | 'command';
+export type NodeDispatchCanaryActorKind = 'root' | 'worker' | 'command';
 export type PolicyRoleName =
   | 'coordinator'
   | 'coder'
@@ -28,7 +28,6 @@ export type PolicyRoleName =
   | 'ui'
   | 'tool'
   | 'root'
-  | 'project'
   | 'worker';
 export type PolicyEffortLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'persistent';
 export type PolicySandboxMode = 'read_only' | 'workspace_write' | 'full_access';
@@ -127,7 +126,7 @@ export class PolicyError extends Error {
 
 const VALID_SELECTORS = new Set<string>(['default', 'sticky-hrw', 'schedule-window']);
 const VALID_NODE_DISPATCH_MODES = new Set<string>(['off', 'shadow', 'canary', 'active']);
-const VALID_NODE_DISPATCH_ACTOR_KINDS = new Set<string>(['root', 'project', 'worker', 'command']);
+const VALID_NODE_DISPATCH_ACTOR_KINDS = new Set<string>(['root', 'worker', 'command']);
 export const ALLOWED_POLICY_ROLES = new Set<string>([
   'coordinator',
   'coder',
@@ -135,7 +134,6 @@ export const ALLOWED_POLICY_ROLES = new Set<string>([
   'ui',
   'tool',
   'root',
-  'project',
   'worker',
 ]);
 const ALLOWED_ROLE_MODEL_KEYS = new Set<string>(['model', 'effort', 'sandboxMode']);
@@ -347,7 +345,7 @@ function validateRuntimePolicy(val: unknown): RuntimeRoutingPolicy {
         if (typeof entry !== 'string' || !VALID_NODE_DISPATCH_ACTOR_KINDS.has(entry)) {
           throw new PolicyError(
             'POLICY_SCHEMA_ERROR',
-            `runtimePolicy.nodeDispatch.canaryActorKinds[${i}] must be one of: root, project, worker, command`,
+            `runtimePolicy.nodeDispatch.canaryActorKinds[${i}] must be one of: root, worker, command`,
           );
         }
         const kind = entry as NodeDispatchCanaryActorKind;

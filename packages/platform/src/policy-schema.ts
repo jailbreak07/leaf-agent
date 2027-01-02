@@ -370,7 +370,7 @@ export function resolveRoleModelPolicy(
 /**
  * Resolves ordered candidate policy roles for an actor (most specific first):
  * - Explicit `role` (when valid) takes top priority, with safe structural fallbacks
- *   (`root|project -> coordinator`, `worker -> coder`, `reviewer|ui -> worker`).
+ *   (`root -> coordinator`, `worker -> coder`, `reviewer|ui -> worker`).
  * - Otherwise inferred from `actor.kind`.
  */
 export function resolveActorPolicyRoles(
@@ -385,7 +385,7 @@ export function resolveActorPolicyRoles(
   const explicit = normalizePolicyRoleName(explicitRole);
   if (explicit) {
     push(explicit);
-    if (explicit === 'root' || explicit === 'project') {
+    if (explicit === 'root') {
       push('coordinator');
     } else if (explicit === 'worker') {
       push('coder');
@@ -398,9 +398,6 @@ export function resolveActorPolicyRoles(
   const kind = typeof actor?.kind === 'string' ? actor.kind.trim().toLowerCase() : '';
   if (kind === 'root') {
     push('root');
-    push('coordinator');
-  } else if (kind === 'project') {
-    push('project');
     push('coordinator');
   } else if (kind === 'worker') {
     push('worker');

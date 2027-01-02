@@ -881,7 +881,7 @@ function detectNonOwnerEnvelopeSource(text: string): { kind: string; from: strin
   const trimmed = text.trimStart();
   if (!trimmed.startsWith('<')) return null;
   const openMatch = trimmed.match(
-    /^<(ch:(?:worker|parent|dream|external)|sys|fyi|recovery-notice|compact-handoff|world)\b([^>]*)>/i,
+    /^<(ch:(?:worker|parent|external)|sys|fyi|recovery-notice|compact-handoff|world)\b([^>]*)>/i,
   );
   if (!openMatch) return null;
   const tag = openMatch[1]!.toLowerCase();

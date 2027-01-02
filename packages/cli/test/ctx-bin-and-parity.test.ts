@@ -251,8 +251,8 @@ describe('bin/ctx & bin/leaf entrypoints + operational ctx CLI parity', () => {
       assert.match(psFullText.stdout, /agent-held\tworker\theld\tMaster \/ leaf-vnext \/ worker-held/);
       assert.doesNotMatch(psFullText.stdout, /agent-exited/);
 
-      // 2. ctx ps --full --all --project proj-leaf --json
-      const psFullJson = await runCtxInProcess(['ps', '--full', '--all', '--project', 'proj-leaf', '--json'], { env, cwd: dir });
+      // 2. ctx ps --full --all --json
+      const psFullJson = await runCtxInProcess(['ps', '--full', '--all', '--json'], { env, cwd: dir });
       assert.equal(psFullJson.status, 0, psFullJson.stderr);
       const psData = JSON.parse(psFullJson.stdout) as {
         actors: Array<{ id: string; path: string; status: string; model: string; work_dir: string }>;
@@ -1153,10 +1153,12 @@ describe('ctx OSS boundary convergence & pluggable host-ops skill', () => {
     for (const verb of OSS_CORE_CTX_VERBS) {
       assert.match(coreSection, new RegExp(`\\b${verb}\\b`), `Core section must include OSS verb ${verb}`);
     }
-    // Audit report completeness: top-level help now surfaces `issue ... resolve`, `wait ... list`, and `delegate --role/--sandbox-mode`
+    // Audit report completeness: top-level help surfaces `issue ... resolve`, `wait ... list`,
+    // `delegate --lead|--candidate|--ephemeral/--role/--sandbox-mode`, and omits retired `--project`
     assert.match(coreSection, /issue [^\n]*resolve/);
     assert.match(coreSection, /wait [^\n]*list/);
-    assert.match(coreSection, /delegate [^\n]*--role ROLE[^\n]*--sandbox-mode MODE/);
+    assert.match(coreSection, /delegate [^\n]*--lead\|--candidate\|--ephemeral[^\n]*--role ROLE[^\n]*--sandbox-mode MODE/);
+    assert.doesNotMatch(coreSection, /--project/);
 
     // removed legacy aliases (`spawn`, `cat`) fail closed as unknown commands while `show --help` works
     const spawnHelp = await runCtxMain(['spawn', '--help'], { env: cleanCtxTestEnv(), cwd: REPO_ROOT });

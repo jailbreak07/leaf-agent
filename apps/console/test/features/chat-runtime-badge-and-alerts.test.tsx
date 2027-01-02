@@ -318,7 +318,7 @@ describe("Real-Mac Bugs 3 & 4: Active runtime/model badge in chat, clearer Setti
 				rootRuntime: "api",
 				projectRuntime: "api",
 				"model.root": "gpt-4o",
-				"model.project": "gpt-4.1",
+				"model.worker": "gpt-4.1",
 			},
 		});
 
@@ -380,7 +380,7 @@ describe("Real-Mac Bugs 3 & 4: Active runtime/model badge in chat, clearer Setti
 		expect(readBadge()?.getAttribute("data-runtime-mode")).toBe("api");
 		expect(readBadge()?.textContent).toContain("API · gpt-4o");
 
-		// 4. Worker-assigned issue without explicit actor model -> fallback legacy model.project (gpt-4.1) when worker
+		// 4. Worker-assigned issue without explicit actor model -> fallback model.worker (gpt-4.1) when worker
 		// is unset, NOT rootActor.model (gpt-4o)
 		act(() => {
 			root.render(<ChatPane store={store} issueId="I4627-W1" messages={[]} dockedTabs onOpenSettings={() => {}} />);
@@ -389,14 +389,14 @@ describe("Real-Mac Bugs 3 & 4: Active runtime/model badge in chat, clearer Setti
 		expect(readBadge()?.textContent).toBe("gpt-4.1");
 		expect(readBadge()?.getAttribute("title")).toContain("正在使用 API · gpt-4.1");
 
-		// 4b. : settings.worker takes priority over legacy model.project (and works standalone without model.project)
+		// 4b. : settings.worker takes priority over model.worker (and works standalone)
 		act(() => {
 			publishActiveRuntimeConfig({
 				settings: {
 					rootRuntime: "api",
 					projectRuntime: "api",
 					"model.root": "gpt-4o",
-					"model.project": "gpt-4.1",
+					"model.worker": "gpt-4.1",
 					worker: "gpt-5.4-mini",
 				},
 			});

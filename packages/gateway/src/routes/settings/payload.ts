@@ -170,7 +170,7 @@ export async function buildWireSettingsPayload(ctx: RouteContext, isOwner = fals
     if (hasOverride) {
       const changedTs =
         storageKey === 'worker'
-          ? (changedAt.get('worker') ?? changedAt.get('model.worker') ?? changedAt.get('model.project'))
+          ? (changedAt.get('worker') ?? changedAt.get('model.worker'))
           : changedAt.get(storageKey);
       entry.changed = { value: overrideSettings[storageKey], at: changedTs ?? ctx.startedAt, by: 'user' };
     }

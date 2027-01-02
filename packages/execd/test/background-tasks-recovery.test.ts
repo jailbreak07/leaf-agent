@@ -1300,13 +1300,18 @@ describe("ExecdClient stale socket isolation & knownActorLineage bounded evictio
 
 			assert.ok(registry.knownActorLineageSize <= 4, `knownActorLineage must stay bounded <= 4, got ${registry.knownActorLineageSize}`);
 
-			const listRes = (await registry.handleRpc("bg.list", { callerActorId: "proj-active", callerActorKind: "project" })) as {
+			const projListRes = (await registry.handleRpc("bg.list", { callerActorId: "proj-active", callerActorKind: "project" })) as {
+				tasks: Array<{ taskId: string }>;
+			};
+			assert.equal(projListRes.tasks.length, 0);
+
+			const listRes = (await registry.handleRpc("bg.list", { callerActorId: "root", callerActorKind: "root" })) as {
 				tasks: Array<{ taskId: string }>;
 			};
 			assert.equal(listRes.tasks.length, 1);
 			assert.equal(listRes.tasks[0]?.taskId, taskId);
 
-			const statusRes = (await registry.handleRpc("bg.status", { callerActorId: "proj-active", callerActorKind: "project", taskId })) as {
+			const statusRes = (await registry.handleRpc("bg.status", { callerActorId: "root", callerActorKind: "root", taskId })) as {
 				taskId: string;
 				actorId: string;
 			};
@@ -1366,7 +1371,7 @@ describe("ExecdClient stale socket isolation & knownActorLineage bounded evictio
 		}
 	});
 
-	it("bounds lineage growth from resolveVerifiedCallerActorKind, purges deleted/terminal actors, and clears on close", async () => {
+	it("downgrades retired project claims to worker, bounds registry lineage growth, and clears on close", async () => {
 		const cache = new Map<string, ActorLineageNode>();
 		for (let i = 0; i < 6; i += 1) {
 			const kind = await resolveVerifiedCallerActorKind(`proj-${i}`, "project", undefined, {
@@ -1377,29 +1382,9 @@ describe("ExecdClient stale socket isolation & knownActorLineage bounded evictio
 					actor: { id, kind: "project", status: "running", parentId: "root", projectId: id },
 				}),
 			});
-			assert.equal(kind, "project");
+			assert.equal(kind, "worker");
 		}
-		assert.equal(cache.size, 3, "resolveVerifiedCallerActorKind must honor maxLineageEntries");
-
-		assert.equal(cache.has("proj-5"), true);
-		const missingKind = await resolveVerifiedCallerActorKind("proj-5", "project", undefined, {
-			lineageCache: cache,
-			maxLineageEntries: 3,
-			lookupActorState: async () => ({ known: true, actor: null }),
-		});
-		assert.equal(missingKind, "worker");
-		assert.equal(cache.has("proj-5"), false, "missing actor lookup must purge stale lineage entry");
-
-		assert.equal(cache.has("proj-4"), true);
-		await resolveVerifiedCallerActorKind("proj-4", "project", undefined, {
-			lineageCache: cache,
-			maxLineageEntries: 3,
-			lookupActorState: async (id) => ({
-				known: true,
-				actor: { id, kind: "project", status: "closed", parentId: "root", projectId: id },
-			}),
-		});
-		assert.equal(cache.has("proj-4"), false, "closed actor lookup must purge lineage entry");
+		assert.equal(cache.size, 0, "retired project claims must not populate privileged lineage cache");
 
 		const registry = new BackgroundTaskRegistry({ log: () => {} });
 		for (let i = 0; i < DEFAULT_MAX_KNOWN_ACTOR_LINEAGE + 500; i += 1) {

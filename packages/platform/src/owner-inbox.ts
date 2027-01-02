@@ -12,7 +12,6 @@ export const NON_OWNER_SYNTHETIC_INBOX_KINDS = [
   'inbox.undelivered',
   'issue.read',
   'issue.closed',
-  'dream',
   'compact',
   'delivery_hint',
 ] as const;

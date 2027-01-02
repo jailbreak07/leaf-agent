@@ -103,7 +103,7 @@ export function syncNodeSetupPolicyBestEffort(
 }
 
 export function clearWorkerOnTargetChange(previous: Record<string, unknown>, patch: Record<string, unknown>): void {
-  const keys = ['worker', 'model.worker', 'model.project'];
+  const keys = ['worker', 'model.worker'];
   if (!keys.some(key => Object.hasOwn(previous, key))) return;
 
   // Dispatch follows the worker runtime first. Re-selecting the same target

@@ -13,7 +13,7 @@ export const SANITIZED_RELEASE_CANARY_HOME_SEG = sanitizePersistentHomeSegment(
 );
 
 const ONESHOT_DIR_RE = /^(?:dream|del)-.+$/;
-export const PROTECTED_KINDS = new Set(['root', 'project']);
+export const PROTECTED_KINDS = new Set(['root']);
 export const TERMINAL_STATUSES = new Set(['closed', 'exited', 'killed']);
 
 // A proven legacy idle close still owns its native session.

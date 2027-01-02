@@ -158,8 +158,8 @@ const OWNER_CONSTRAINT_ALLOWED_KINDS = new Set([
   'issue.approved',
   'issue.rejected',
 ]);
-const NON_OWNER_OPEN_TAG_RE = /^<(ch:(?:worker|parent|dream|external)|sys|fyi|world|compact-handoff)\b[^>]*>/i;
-const NON_OWNER_CLOSE_TAG_RE = /^<\/(ch:(?:worker|parent|dream|external)|sys|fyi|world|compact-handoff)>/i;
+const NON_OWNER_OPEN_TAG_RE = /^<(ch:(?:worker|parent|external)|sys|fyi|world|compact-handoff)\b[^>]*>/i;
+const NON_OWNER_CLOSE_TAG_RE = /^<\/(ch:(?:worker|parent|external)|sys|fyi|world|compact-handoff)>/i;
 const NON_OWNER_SELF_CLOSE_PREFIX_RE = /^<(?:recovery-notice)\b[^>]*\/?>$/i;
 
 function isOwnerConstraintSource(src: CompactAnchorSource): boolean {

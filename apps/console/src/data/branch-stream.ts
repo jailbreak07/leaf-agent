@@ -95,7 +95,7 @@ export function useBranchStream(actorId: string | null, version: string | number
 }
 
 const VALID_ACTOR_STATUS = new Set(["running", "waiting", "idle", "paused", "held", "failed", "error", "stopped", "exited", "killed", "closed"]);
-const VALID_ACTOR_KIND = new Set(["root", "project", "worker", "command", "user", "system"]);
+const VALID_ACTOR_KIND = new Set(["root", "worker", "command", "user", "system"]);
 function normalizeRemoteActor(raw: unknown): WireActor | null {
 	const r = asRecord(raw), id = pickString(r?.id);
 	if (!id || !r) return null;

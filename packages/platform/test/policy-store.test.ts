@@ -224,14 +224,26 @@ describe('PolicyStore closed schema, hot-reload, LKG, CAS, and atomic writes', (
     const store = new PolicyStore({ dataDir: mkTempDir() });
     const tool = { model: 'example/fast' };
     fs.writeFileSync(store.policyPath, JSON.stringify({
-      schemaVersion: 1, revision: 6, dreamEveryCompacts: 4, roleModels: { tool, dream: { model: 'legacy' } },
+      schemaVersion: 1,
+      revision: 6,
+      dreamEveryCompacts: 4,
+      roleModels: { tool, dream: { model: 'legacy' }, project: { model: 'legacy-proj' } },
+      runtimePolicy: { nodeDispatch: { mode: 'canary', canaryActorKinds: ['project', 'worker'] } },
     }));
     const snapshot = store.getSnapshot();
     assert.equal(snapshot.stale, false);
-    assert.deepEqual(snapshot.policy, { schemaVersion: 1, revision: 6, roleModels: { tool } });
-    assert.throws(() => store.update({ roleModels: { dream: tool } }, { actorId: 'root' }), /roleModels/);
+    assert.deepEqual(snapshot.policy, {
+      schemaVersion: 1,
+      revision: 6,
+      roleModels: { tool },
+      runtimePolicy: { nodeDispatch: { mode: 'canary', canaryActorKinds: ['worker'] } },
+    });
+    assert.throws(() => store.update({ roleModels: { dream: tool } as never }, { actorId: 'root' }), /roleModels/);
+    assert.throws(() => store.update({ roleModels: { project: tool } as never }, { actorId: 'root' }), /roleModels/);
     store.update({ compactAtTokens: 150_000 }, { actorId: 'root', expectedRevision: 6 });
-    assert.doesNotMatch(fs.readFileSync(store.policyPath, 'utf8'), /dream/i);
+    const persisted = fs.readFileSync(store.policyPath, 'utf8');
+    assert.doesNotMatch(persisted, /dream/i);
+    assert.doesNotMatch(persisted, /"project"/i);
   });
 
   it('stat-caches reads for 250ms and retains LKG cached policy on corrupt JSON without crashing', () => {

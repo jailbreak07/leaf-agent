@@ -546,9 +546,9 @@ describe("Stage 2 Slice 3: Bash Wait-Timeout Backgrounding & Overdue Watchdog", 
 		const client = createExecdClient({ socketPath: execdSock });
 
 		try {
-			// Verify default attendance thresholds (15m coordinator vs 5m worker)
+			// Verify default attendance thresholds (15m root coordinator vs 5m worker; retired project maps to worker)
 			assert.equal(daemon.backgroundTasks.resolveNotifyAfterMs("root"), DEFAULT_BG_NOTIFY_COORDINATOR_MS);
-			assert.equal(daemon.backgroundTasks.resolveNotifyAfterMs("project"), DEFAULT_BG_NOTIFY_COORDINATOR_MS);
+			assert.equal(daemon.backgroundTasks.resolveNotifyAfterMs("project"), DEFAULT_BG_NOTIFY_WORKER_MS);
 			assert.equal(daemon.backgroundTasks.resolveNotifyAfterMs("worker"), DEFAULT_BG_NOTIFY_WORKER_MS);
 			assert.equal(daemon.backgroundTasks.resolveNotifyAfterMs(null), DEFAULT_BG_NOTIFY_WORKER_MS);
 
@@ -757,43 +757,45 @@ describe("Stage 2 Slice 3: Bash Wait-Timeout Backgrounding & Overdue Watchdog", 
 				(err: unknown) => err instanceof ExecdClientError && err.code === "PERMISSION_DENIED",
 			);
 
-			// Project coordinator CAN inspect, extend, and kill Worker A's task, but CANNOT touch Root's task OR Sibling Project 2's tasks!
+			// Retired project role claims are downgraded to worker and CANNOT inspect, extend, or kill other actors' tasks.
 			const projList = await client.bgList({ callerActorId: "proj-1", callerActorKind: "project" });
-			assert.deepEqual(projList.tasks.map((t) => t.taskId), [taskA]);
-
-			// Sibling project coordinator proj-2 CANNOT see, extend, or kill proj-1's Worker A task!
-			const proj2List = await client.bgList({ callerActorId: "proj-2", callerActorKind: "project" });
-			assert.deepEqual(proj2List.tasks, []);
+			assert.deepEqual(projList.tasks, []);
 			await assert.rejects(
-				() => client.bgStatus({ taskId: taskA, callerActorId: "proj-2", callerActorKind: "project" }),
+				() => client.bgStatus({ taskId: taskA, callerActorId: "proj-1", callerActorKind: "project" }),
 				(err: unknown) => err instanceof ExecdClientError && err.code === "PERMISSION_DENIED",
 			);
 			await assert.rejects(
-				() => client.bgKill({ taskId: taskA, callerActorId: "proj-2", callerActorKind: "project" }),
+				() => client.bgExtend({ taskId: taskA, by: "10m", callerActorId: "proj-1", callerActorKind: "project" }),
 				(err: unknown) => err instanceof ExecdClientError && err.code === "PERMISSION_DENIED",
 			);
-
+			await assert.rejects(
+				() => client.bgKill({ taskId: taskA, callerActorId: "proj-1", callerActorKind: "project" }),
+				(err: unknown) => err instanceof ExecdClientError && err.code === "PERMISSION_DENIED",
+			);
 			await assert.rejects(
 				() => client.bgKill({ taskId: taskRoot, callerActorId: "proj-1", callerActorKind: "project" }),
 				(err: unknown) => err instanceof ExecdClientError && err.code === "PERMISSION_DENIED",
 			);
 
-			const projExtended = await client.bgExtend({
+			// Root coordinator CAN inspect, extend, and kill any task
+			const rootList = await client.bgList({ callerActorId: "root", callerActorKind: "root" });
+			assert.deepEqual(rootList.tasks.map((t) => t.taskId).sort(), [taskA, taskRoot].sort());
+
+			const rootExtended = await client.bgExtend({
 				taskId: taskA,
 				by: "10m",
-				callerActorId: "proj-1",
-				callerActorKind: "project",
+				callerActorId: "root",
+				callerActorKind: "root",
 			});
-			assert.equal(projExtended.renewalCount, 1);
+			assert.equal(rootExtended.renewalCount, 1);
 
-			const projKilled = await client.bgKill({
+			const rootKilledA = await client.bgKill({
 				taskId: taskA,
-				callerActorId: "proj-1",
-				callerActorKind: "project",
+				callerActorId: "root",
+				callerActorKind: "root",
 			});
-			assert.equal(projKilled.status, "killed");
+			assert.equal(rootKilledA.status, "killed");
 
-			// Root coordinator CAN inspect and kill any task
 			const rootKilled = await client.bgKill({
 				taskId: taskRoot,
 				callerActorId: "root",
@@ -1399,7 +1401,9 @@ describe("Stage 2 Slice 3: Bash Wait-Timeout Backgrounding & Overdue Watchdog", 
 			);
 			assert.equal(leafBg.backgrounded, true);
 			const projTreeList = await client.bgList({ callerActorId: "proj-tree", callerActorKind: "project" });
-			assert.deepEqual(projTreeList.tasks.map((t) => t.taskId), [leafBg.taskId]);
+			assert.deepEqual(projTreeList.tasks, []);
+			const rootTreeList = await client.bgList({ callerActorId: "root", callerActorKind: "root" });
+			assert.deepEqual(rootTreeList.tasks.map((t) => t.taskId), [leafBg.taskId]);
 
 			// 2. B4.3: Inside `delegate.run`, `bgProxyHandler` serves `bg.list` & `bg.status` over `LEAF_CTX_PROXY_SOCK`!
 			const delProbe = await client.runDelegate({

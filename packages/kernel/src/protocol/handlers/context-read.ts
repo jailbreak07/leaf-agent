@@ -115,14 +115,6 @@ export async function execContextRead(
         });
       };
       if (allowedActorIds !== null) {
-        if (req.filter?.projectFilter !== undefined && req.filter?.projectFilter !== null) {
-          const pf = typeof req.filter.projectFilter === 'string' ? req.filter.projectFilter.trim() : '';
-          if (!pf || !allowedActorIds.has(pf)) {
-            throw makePermissionDeniedError(
-              `PERMISSION_DENIED: actor "${resolvedCaller!.callerActorId}" cannot query actor.ps with projectFilter "${pf || String(req.filter.projectFilter)}"`,
-            );
-          }
-        }
         const snap = queryPsActorsSnapshot(db, {
           ...req.filter,
           statuses: strings(req.filter?.statuses),

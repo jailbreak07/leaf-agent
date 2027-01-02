@@ -667,9 +667,13 @@ describe('Desktop cold-start, --data-dir isolation, LAN defaults, and legacy pro
       assert.ok(allActors.some((a) => a.id === 'proj-legacy-held' && a.kind === 'worker'));
       assert.ok(allActors.some((a) => a.id === 'worker-agent1-42' && a.kind === 'worker' && a.status === 'running'));
 
-      const psProj = await runCtxMain(['ps', '--all', '--project', 'proj-legacy-closed', '--json'], { env: envFor('agent1'), cwd: dir });
-      assert.equal(psProj.exitCode, 0, psProj.stderr);
-      assert.ok((JSON.parse(psProj.stdout) as { actors: Array<{ id: string }> }).actors.some((a) => a.id === 'w-legacy-1'));
+      const psParent = await runCtxMain(['ps', '--all', '--parent', 'proj-legacy-closed', '--json'], { env: envFor('agent1'), cwd: dir });
+      assert.equal(psParent.exitCode, 0, psParent.stderr);
+      assert.ok((JSON.parse(psParent.stdout) as { actors: Array<{ id: string }> }).actors.some((a) => a.id === 'w-legacy-1'));
+
+      const psDeadProjectFlag = await runCtxMain(['ps', '--all', '--project', 'proj-legacy-closed', '--json'], { env: envFor('agent1'), cwd: dir });
+      assert.notEqual(psDeadProjectFlag.exitCode, 0);
+      assert.match(psDeadProjectFlag.stderr, /Unknown flag --project/i);
 
       const showLegacyProj = await runCtxMain(['show', 'proj-legacy-closed'], { env: envFor('agent1'), cwd: dir });
       assert.equal(showLegacyProj.exitCode, 0, showLegacyProj.stderr);

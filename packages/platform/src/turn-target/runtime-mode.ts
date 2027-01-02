@@ -88,13 +88,6 @@ export function resolveSettingsRuntimeMode(
     normalizeTurnRuntimeMode(actorRuntimes?.[actor.id]);
   if (actorOverride) return actorOverride;
 
-  if (actor.kind === 'project') {
-    return (
-      normalizeTurnRuntimeMode(settings.projectRuntime) ??
-      normalizeTurnRuntimeMode(settings['runtime.project']) ??
-      normalizeTurnRuntimeMode(settings.runtimeMode)
-    );
-  }
   if (actor.kind === 'root' || actor.id === RELEASE_CANARY_ACTOR_ID) {
     return (
       normalizeTurnRuntimeMode(settings.rootRuntime) ??

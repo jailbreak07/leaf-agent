@@ -73,7 +73,7 @@ function runtimeSummary(ctx: RouteContext, settings: Record<string, unknown>): s
   const family = (mode: string) => parseCanonicalCliDriverName(mode) ?? mode.toLowerCase();
   const inherited = family(project) === family(runtime) ? rootModel : undefined;
   const worker = isDefaultWorkerModel(pin, settings, policy?.defaultModel)
-    ? nonEmpty(settings.worker) ?? nonEmpty(settings['model.worker']) ?? nonEmpty(settings['model.project']) ?? inherited
+    ? nonEmpty(settings.worker) ?? nonEmpty(settings['model.worker']) ?? inherited
     : pin;
   return `rootRuntime=${runtime} rootModel=${modelSummary(rootModel)} workerModel=${modelSummary(worker)}`;
 }

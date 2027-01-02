@@ -126,7 +126,7 @@ export async function listActiveGatewayActors(
         const busy = runningBusy || waiting;
         const queued = row.hasQueuedInput === 1 || row.hasQueuedInput === true;
         if (!busy && !(status === 'idle' && queued)) continue;
-        const coordinator = kind === 'root' || kind === 'project' || id === 'root';
+        const coordinator = kind === 'root' || id === 'root';
         // Waiting coordinators keep sleep-inhibition & QuitGuard active without issuing
         // a failing /interrupt on panic stop; idle actors with queued input use /interrupt.
         const action: 'interrupt' | 'stop' | null = coordinator

@@ -138,9 +138,6 @@ function renderCompactEntryOpenTag(
         kindNorm.startsWith('external.') ||
         kindNorm.startsWith('watcher.') ||
         meta?.external === true;
-      const isDream =
-        kindNorm === 'dream' ||
-        (!isOwner && (senderNorm.startsWith('dream-') || meta?.dream === true));
       const isFromParent = Boolean(
         (resolvedActor?.parentId && senderId === resolvedActor.parentId) ||
           (resolvedActor && resolvedActor.kind !== 'root' && senderId === 'root') ||
@@ -153,8 +150,6 @@ function renderCompactEntryOpenTag(
         semanticKind = 'fyi';
       } else if (isExternal) {
         semanticKind = 'external';
-      } else if (isDream) {
-        semanticKind = 'dream';
       } else if (isOwner) {
         semanticKind = 'owner';
       } else if (isTimer || isSystemSender || isSyntheticInboxKind(inboxKind ?? undefined)) {

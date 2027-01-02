@@ -161,9 +161,7 @@ describe("SpendQuotaView 3-way billing separation, attribution breakdowns, cache
 				},
 			],
 			byRole: {
-				root: { billedCostCents: 0, subscriptionEstimatedCents: 0, turnCount: 0, inputTokens: 0,
-					outputTokens: 0, weightedCacheHitRate: 0 },
-				project: {
+				root: {
 					billedCostCents: 150, subscriptionEstimatedCents: 42, billingMode: "mixed",
 					turnCount: 3, inputTokens: 300_100, outputTokens: 9_050, weightedCacheHitRate: 0.6664,
 				},
@@ -240,13 +238,13 @@ describe("SpendQuotaView 3-way billing separation, attribution breakdowns, cache
 		expect(i3780Row).toContain("本地免费");
 		expect(i3780Row).toContain("免费 $0.00");
 
-		// byRole card surfaces active roles only (project & delegate) and omits zero root
-		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("项目工作线");
-		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("混合");
-		expect(container.querySelector('[data-spend-role-row="project"]')?.textContent).toContain("实付 $1.50 · 订阅 ≈$0.42");
+		// byRole card surfaces active flat roles (root & delegate) and omits retired project/dream rows
+		expect(container.querySelector('[data-spend-role-row="root"]')?.textContent).toContain("主对话");
+		expect(container.querySelector('[data-spend-role-row="root"]')?.textContent).toContain("混合");
+		expect(container.querySelector('[data-spend-role-row="root"]')?.textContent).toContain("实付 $1.50 · 订阅 ≈$0.42");
 		expect(container.querySelector('[data-spend-role-row="delegate"]')?.textContent).toContain("后台协作者");
 		expect(container.querySelector('[data-spend-role-row="delegate"]')?.textContent).toContain("本地免费");
-		expect(container.querySelector('[data-spend-role-row="root"]')).toBeNull();
+		expect(container.querySelector('[data-spend-role-row="project"]')).toBeNull();
 		expect(container.querySelector('[data-spend-role-row="dream"]')).toBeNull();
 
 		// byModel card surfaces all 3 models (including subscription & local free)

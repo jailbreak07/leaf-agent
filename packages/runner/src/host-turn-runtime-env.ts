@@ -274,7 +274,7 @@ export function buildConfiguredApiProviderSummary(
         if (!defaultProvider) defaultProvider = spec.provider;
         const hasSettingsModel = Boolean(
           (typeof settings.worker === 'string' && settings.worker.trim()) ||
-            (typeof settings['model.project'] === 'string' && settings['model.project'].trim()) ||
+            (typeof settings['model.worker'] === 'string' && settings['model.worker'].trim()) ||
             (typeof settings['model.root'] === 'string' && settings['model.root'].trim()) ||
             (typeof settings.defaultModel === 'string' && settings.defaultModel.trim()),
         );

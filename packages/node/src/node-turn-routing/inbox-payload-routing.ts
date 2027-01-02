@@ -83,7 +83,7 @@ export function isAuthoritativeDelegateTimeoutRow(
   const normSender = typeof senderId === 'string' ? senderId.trim() : '';
   if (!normSender || normSender === targetActorId) return false;
   const lowerSender = normSender.toLowerCase();
-  if (lowerSender.startsWith('del-') || lowerSender.startsWith('dream-')) return false;
+  if (lowerSender.startsWith('del-')) return false;
   const normSenderActorKind = typeof senderActorKind === 'string' ? senderActorKind.trim().toLowerCase() : '';
   if (normSenderActorKind) {
     return normSenderActorKind === 'root';

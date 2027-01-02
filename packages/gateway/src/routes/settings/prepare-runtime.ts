@@ -81,26 +81,20 @@ function normalizeRuntimePatch(
   // models after a partial settings save.
   patch = canonicalizeRootModelSettingsPatch(patch);
 
-  // Flat root + worker model unification: fold legacy `model.project` / `model.worker`
-  // writes into canonical `worker` and purge competing alias keys from persisted settings.
+  // Flat root + worker model unification: fold `model.worker` writes into
+  // canonical `worker` and purge competing alias keys from persisted settings.
   const hasPatchWorker = Object.prototype.hasOwnProperty.call(patch, 'worker');
   const hasPatchModelWorker = Object.prototype.hasOwnProperty.call(patch, 'model.worker');
-  const hasPatchModelProject = Object.prototype.hasOwnProperty.call(patch, 'model.project');
-  if (hasPatchWorker || hasPatchModelWorker || hasPatchModelProject) {
+  if (hasPatchWorker || hasPatchModelWorker) {
     const folded: Record<string, unknown> = { ...patch };
     const nextWorkerVal =
-      readSettingStr(patch, 'worker', 'model.worker', 'model.project') ??
-      (hasPatchWorker ? patch.worker : hasPatchModelWorker ? patch['model.worker'] : patch['model.project']);
+      readSettingStr(patch, 'worker', 'model.worker') ??
+      (hasPatchWorker ? patch.worker : patch['model.worker']);
     folded.worker = nextWorkerVal;
     if (!replace && (hasPatchModelWorker || Object.prototype.hasOwnProperty.call(existingSettings, 'model.worker'))) {
       folded['model.worker'] = undefined;
     } else {
       delete folded['model.worker'];
-    }
-    if (!replace && (hasPatchModelProject || Object.prototype.hasOwnProperty.call(existingSettings, 'model.project'))) {
-      folded['model.project'] = undefined;
-    } else {
-      delete folded['model.project'];
     }
     patch = folded;
   }
@@ -279,7 +273,7 @@ function resolveProviderActivation(
       ? readSettingStr(existingSettings, 'model.root', 'defaultModel')
       : undefined;
     const existingWorkerModel = !isExplicitEmptyWorkerModelClear(patch, nextProjectRuntime !== undefined)
-      ? readSettingStr(existingSettings, 'worker', 'model.worker', 'model.project')
+      ? readSettingStr(existingSettings, 'worker', 'model.worker')
       : undefined;
     const hasRootActorApiModel = () =>
       queryActiveRootActors(ctx.store).some((a) => isUsableApiModel(applyRuntimeModeToActorModel(a.model, 'api', resolvedSlot ?? undefined)));
@@ -381,7 +375,7 @@ function reconcileRuntimeModels(
     const candidate = hasInPatch
       ? patch[key]
       : key === 'worker'
-        ? readSettingStr(existingSettings, 'worker', 'model.worker', 'model.project')
+        ? readSettingStr(existingSettings, 'worker', 'model.worker')
         : existingSettings[key];
     if (typeof candidate !== 'string' || !candidate.trim()) return false;
     if (hasInPatch && !runtimeChanged && runtimeFamily(targetRuntime) === 'api' && effectiveApiProviderHasCustomBaseUrl) {
@@ -427,9 +421,6 @@ function reconcileRuntimeModels(
       cleanedPatch.worker = undefined;
       if (!replace && Object.prototype.hasOwnProperty.call(existingSettings, 'model.worker')) {
         cleanedPatch['model.worker'] = undefined;
-      }
-      if (!replace && Object.prototype.hasOwnProperty.call(existingSettings, 'model.project')) {
-        cleanedPatch['model.project'] = undefined;
       }
       if (incompatibleWorkerClear) syncPatch.worker = '';
     }
