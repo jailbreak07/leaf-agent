@@ -18,7 +18,7 @@ Leaf Agent 让你不再围着几十条会话（Session）打转，只关注事�
 | **Web 工作台**（[apps/console](apps/console)） | 浏览器与桌面端共用同一 React 19 应用（当前界面为简体中文）：含三栏/四栏主工作台（`/`、`/issue/:id`）、独立主对话与后台助手分支会话（`/chat`、`/conversations`）、沙盒 HTML/Markdown 报告阅读器与划词批注栏、`Ctrl+K` 纯粹全局搜索、日常模式 / 主动推进（单次·2h·8h·24h·持续）与独立探索开关、冷启动向导与历史会话导入、看板/交付物库/资源页（`/board`、`/artifacts`、`/resources`）及 7 分区设置页（`/settings`）。 |
 | **原生桌面壳**（[apps/desktop](apps/desktop) + [crates/leaf-proc](crates/leaf-proc)） | Tauri v2 外壳拉起内置 Node 24 LTS 本地内联运行时（`inline` 模式）与独立 IPC Worker 线程；提供 19 个原生系统命令、托盘驻留、三端全局急停热键（macOS `Cmd+Shift+Esc` / Win `Ctrl+Alt+Shift+Esc` / Linux `Ctrl+Shift+Esc`）、GitHub Releases 更新检查，并由 Rust `leaf-proc`（POSIX 进程组 / Windows Job Objects）回收子进程树防孤儿泄漏。 |
 | **多机节点与 IM 通道** | 局域网/VPN 节点（[packages/node](packages/node)）主动发起 `WS /ws/node` 连接，按 SHA-256 内容寻址（CAS）同步工作区文件并分发执行；网关白名单内置飞书（[packages/adapter-feishu](packages/adapter-feishu)）与钉钉（[packages/adapter-dingtalk](packages/adapter-dingtalk)）双通道，按配置启用配对与收发。 |
-| **双 CLI 入口与内置技能** | 运维 CLI `leaf` / `leaf-agent`（14 个子命令：启停、诊断、向导、节点、备份/Markdown 导出与直提任务）；Agent 协作 CLI `ctx`（[packages/cli/src/ctx/oss-boundary.ts](packages/cli/src/ctx/oss-boundary.ts)，14 个核心动词）；随包发布 6 个按需读取的内置 [skills](skills/)。 |
+| **双 CLI 入口与内置技能** | 运维 CLI `leaf` / `leaf-agent`（14 个子命令：启停、诊断、向导、节点、备份/Markdown 导出与直提任务）；Agent 协作 CLI `ctx`（[packages/cli/src/ctx/oss-boundary.ts](packages/cli/src/ctx/oss-boundary.ts)，14 个核心动词，另含 `ctx eval` Code Mode）；随包发布 5 个按需读取的内置 [skills](skills/)（`trace-xray` 移入可选目录 `skills/.optional/`）。 |
 
 ---
 
@@ -47,7 +47,7 @@ Leaf Agent 让你不再围着几十条会话（Session）打转，只关注事�
 - **Layer 4 通道插件与顶层 CLI**：`adapter-feishu`、`adapter-dingtalk`（仅依赖 `platform` + `gateway`）；`cli`（聚合 `leaf` 与 `ctx`）。
 
 **贯穿全仓的四条硬不变量**：
-1. **扁平 `root + worker` 拓扑**：主控 `root` 负责协调。多轮工单可指定一个 `worker` 保留原会话，直接接收本单追问、更新正文并答复用户。主控收到被动副本，左栏仍只展示工单。详见[工单内的回复与交接](docs/PROJECT-workbench.md#p2-主对话工单详情与独立报告页的三路回复协议)。
+1. **扁平 `root + worker` 拓扑**：主控 `root` 负责协调。多轮工单支持 `Worker <-> Issue` 真 `M:N` 绑定（`--lead` / `--assign` 复用热会话，重复单可用 `ctx issue merge` 合并）：当前领衔的 `worker` 保留原会话，直接接收本单追问、更新正文并答复用户；主控收到被动副本，左栏仍只展示工单。详见[工单内的回复与交接](docs/PROJECT-workbench.md#p2-主对话工单详情与独立报告页的三路回复协议)。
 2. **冻结前缀与纯追加控制面**：`compact` 前第 0 位 `<leaf-system-context>` 跨轮字节完全一致（无时间戳抖动）；新会话落一次 `<world>` 基线，续接回合仅在尾部追加 `<world-delta>`（外部 CLI 会话最多每 **12 轮**刷新一次基线防丢旧轮，持久化 `controlledPi` 会话不按 12 轮重置并以 `<memory-delta>` 追加新置顶记忆），普通工具步之间零状态注入。
 3. **零重复注入与零税率地图**：外部 CLI 原生自动读取仓库 `AGENTS.md` / `CLAUDE.md`，Leaf 绝不二次拼接。本全景地图刻意命名为 **`PROJECT.md`**（外部 CLI 与内置 `oar-pi` 默认自动加载均为 **0 Token**），仅按需读取匹配章节。
 4. **正式环境隔离与开源洁净**：任何手跑脚本或测试严禁触碰运行中的正式数据目录与系统套接字（必须走 `scripts/run-tests.mjs` 或 `env -i` 独立临时目录）；入仓代码、单测、文档与提交记录严禁出现宿主机名、私有路径、内部工单号或连续字面量假密钥前缀。

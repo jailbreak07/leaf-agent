@@ -1256,7 +1256,7 @@ describe('ctx OSS boundary convergence & pluggable host-ops skill', () => {
     });
     assert.deepEqual(
       defaultDiscovered.map((s) => s.name),
-      ['compact', 'discovery', 'issue', 'settings', 'skill-creator', 'trace-xray'],
+      ['compact', 'discovery', 'issue', 'settings', 'skill-creator'],
     );
 
     // Opt-in via LEAF_SKILLS_DIR cleanly discovers host-ops for Root Coordinators, never Workers

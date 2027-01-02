@@ -2373,8 +2373,11 @@ async function runD5Sub65() {
     assert.equal(calls2.length, 2);
     assert.ok(calls2[1].argv.includes('--resume'));
     assert.ok(
-      calls2[1].content.includes('<sys kind="compact_hint" level="65%" used="70k" cap="100k"'),
-      'Turn 2 must receive gentle between-turn 65% compact_hint',
+      calls2[1].content.includes('<sys kind="compact_hint" ts="') &&
+        calls2[1].content.includes('Session history is growing long.') &&
+        !calls2[1].content.includes('used="') &&
+        !calls2[1].content.includes('cap="'),
+      'Turn 2 must receive gentle qualitative between-turn compact_hint without token numbers',
     );
   } finally {
     clearEmittedCompactHints(`${dbPath}::root-actor`);

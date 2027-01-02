@@ -53,7 +53,7 @@ it('authorizes the parent per delivered message without granting its inbox to wo
   const settled = post('coord', 'user', 'user_message', { text: 'settled detail' });
   entry('coord', `inbox:coord:${settled}`, 'user', 'settled detail', { senderId: 'user' });
   const refs = `![[inbox:${seq}]] ![[inbox:coord:${settled}]]`;
-  post('child', 'coord', 'delegate', { goal: refs, issueIds: ['I' + 1], dream: false, cc: false, external: false });
+  post('child', 'coord', 'delegate', { goal: refs, issueIds: ['I' + 1], cc: false, external: false });
   post('child', 'coord', 'issue_say', { body: refs, cc: true });
   post('child', 'child', 'message', { body: refs });
   const peekedInbox = store.inbox.peek('child');
@@ -71,7 +71,7 @@ it('authorizes the parent per delivered message without granting its inbox to wo
     }
   }
   assert.deepEqual(native.pendingInboxPersist[0]!.payloadMeta, {
-    issueIds: ['I' + 1], dream: false, cc: false, external: false,
+    issueIds: ['I' + 1], cc: false, external: false,
   });
   entry('child', 'handoff', 'compact', refs, { compactSiblingIds: [] });
   assert.equal(assembleCompactHandoff(store, 'child', 'handoff'), refs);

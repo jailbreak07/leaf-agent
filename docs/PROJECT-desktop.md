@@ -41,8 +41,8 @@
 
 | 类别 | 包含技能 | 关键可见性与维护红线 |
 | --- | --- | --- |
-| **随包发布（6 个）** | [compact](../skills/compact/SKILL.md) · [discovery](../skills/discovery/SKILL.md) · [issue](../skills/issue/SKILL.md) · [settings](../skills/settings/SKILL.md) · [skill-creator](../skills/skill-creator/SKILL.md) · [trace-xray](../skills/trace-xray/SKILL.md) | `settings` **仅对 `root` 可见**；`discovery/examples.md` 在打包时排除；**`skills/skill-creator/` 必须原封不动保持 Anthropic 官方原版（含附属 `scripts/`、`eval-viewer/`、`assets/`、`references/` 等），严禁删减压缩或改写**。 |
-| **可选运维（2 个）** | [host-ops](../skills/.optional/host-ops/SKILL.md) · [git-worktree-merge](../skills/.optional/git-worktree-merge/SKILL.md) | 位于 `skills/.optional/`，`package.json#files` 显式排除，不随公开安装包分发。 |
+| **随包发布（5 个）** | [compact](../skills/compact/SKILL.md) · [discovery](../skills/discovery/SKILL.md) · [issue](../skills/issue/SKILL.md) · [settings](../skills/settings/SKILL.md) · [skill-creator](../skills/skill-creator/SKILL.md) | `discovery`、`settings`、`skill-creator` **仅对 `root` 可见**（`worker` 仅见 `compact`、`issue`）；`discovery/examples.md` 在打包时排除；**`skills/skill-creator/` 必须原封不动保持 Anthropic 官方原版（含附属 `scripts/`、`eval-viewer/`、`assets/`、`references/` 等），严禁删减压缩或改写**。 |
+| **可选运维（3 个）** | [host-ops](../skills/.optional/host-ops/SKILL.md) · [git-worktree-merge](../skills/.optional/git-worktree-merge/SKILL.md) · [trace-xray](../skills/.optional/trace-xray/SKILL.md) | 位于 `skills/.optional/`，`package.json#files` 显式排除，不随公开安装包分发，按需通过 `LEAF_SKILLS_DIR` 启用（均仅对 `root` 可见）。 |
 
 ---
 
