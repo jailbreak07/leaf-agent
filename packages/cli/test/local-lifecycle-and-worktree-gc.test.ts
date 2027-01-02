@@ -56,6 +56,7 @@ import {
   inspectWorktreeChanges,
   scanLocalWorktreeLandscape,
 } from '../src/local-worktree-gc.ts';
+import { readDbWorktreeSnapshot } from '../src/local-worktree-gc/metadata.ts';
 import { runNodeDaemon, startNodeDaemon, type RunningNodeDaemon } from '../src/node-daemon.ts';
 import {
   computeRunnerCircuitCooldownMs,
@@ -1368,6 +1369,99 @@ describe('local worktree GC edge cases & multi-instance isolation', { concurrenc
     assert.ok(fs.existsSync(running));
     assert.equal(fs.existsSync(dirty), false);
     assert.equal(await fsp.readFile(path.join(unknown, 'draft'), 'utf8'), 'unverified');
+  });
+
+  it('local GC protects recoverable issue sessions and idle archives, then reclaims them after unbinding', async (t) => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-local-issue-session-gc-'));
+    t.after(() => fsp.rm(root, { recursive: true, force: true }));
+    const repo = path.join(root, 'repo');
+    const baseDir = path.join(root, '.leaf-worktrees');
+    const stateDbPath = path.join(root, 'state.db');
+    const env = makeIsolatedEnv(root, {});
+    await initGitRepo(repo);
+    const driver = createWorktreeDriver('git', baseDir);
+    const createWt = async (id: string, branch = `leaf/${id}/head`) => {
+      const wt = await driver.create({ sourceDir: repo, id, branch, baseDir });
+      return { id, branch, dir: wt.worktreeDir };
+    };
+    const leadExited = await createWt('w-lead-exited');
+    const candClosed = await createWt('w-cand-closed');
+    const idleArchived = await createWt('w-idle-archived');
+    const leadKilled = await createWt('w-lead-killed');
+    const helperExited = await createWt('w-helper-exited');
+
+    const db = openKernelDb(stateDbPath, { env });
+    t.after(() => db.close());
+    const now = Date.now();
+    const insertActor = db.raw.prepare(
+      `INSERT INTO actors (id, kind, name, status, work_dir, workspace_json, updated_at)
+       VALUES (?, 'worker', ?, ?, ?, ?, ?)`,
+    );
+    const register = (wt: { id: string; branch: string; dir: string }, status: string) => {
+      insertActor.run(
+        wt.id,
+        wt.id,
+        status,
+        wt.dir,
+        JSON.stringify({ kind: 'worktree', id: wt.id, root: wt.dir, repo, branch: wt.branch, writeScope: ['.'] }),
+        now,
+      );
+    };
+    register(leadExited, 'exited');
+    register(candClosed, 'closed');
+    register(idleArchived, 'closed');
+    register(leadKilled, 'killed');
+    register(helperExited, 'exited');
+
+    const insertSession = db.raw.prepare(
+      `INSERT INTO actor_issue_sessions (actor_id, issue_id, role, bound_work_dir, created_at)
+       VALUES (?, 'issue-1', ?, ?, ?)`,
+    );
+    insertSession.run(leadExited.id, 'lead', leadExited.dir, now);
+    insertSession.run(candClosed.id, 'candidate', candClosed.dir, now);
+    insertSession.run(leadKilled.id, 'lead', leadKilled.dir, now);
+    insertSession.run(helperExited.id, 'helper', helperExited.dir, now);
+    db.raw.prepare('INSERT INTO idle_worker_archives (actor_id, closed_at) VALUES (?, ?)').run(idleArchived.id, now);
+
+    for (const liveOnly of [false, true]) {
+      const snap = readDbWorktreeSnapshot(stateDbPath, liveOnly);
+      for (const kept of [leadExited, candClosed, idleArchived]) {
+        assert.equal(snap.activePaths.has(fs.realpathSync(kept.dir)), true, `liveOnly=${liveOnly} path ${kept.id}`);
+        assert.equal(snap.activeBranches.has(kept.branch), true, `liveOnly=${liveOnly} branch ${kept.id}`);
+      }
+      for (const drop of [leadKilled, helperExited]) {
+        assert.equal(snap.activePaths.has(fs.realpathSync(drop.dir)), false, `liveOnly=${liveOnly} path ${drop.id}`);
+        assert.equal(snap.activeBranches.has(drop.branch), false, `liveOnly=${liveOnly} branch ${drop.id}`);
+      }
+    }
+
+    const pruner = createLocalWorktreePruner({ stateDbPath, env, extraRepos: [repo] });
+    const run = () => pruner.pruneWorktrees({ activeWorktrees: [], baseDir, minAgeMs: 0 });
+    const first = await run();
+    assert.deepEqual(first.errors, []);
+    assert.deepEqual(
+      first.pruned.map((p) => fs.realpathSync(path.dirname(p)) + path.sep + path.basename(p)).sort(),
+      [leadKilled.dir, helperExited.dir].map((p) => fs.realpathSync(path.dirname(p)) + path.sep + path.basename(p)).sort(),
+    );
+    assert.deepEqual(first.prunedBranches?.sort(), [helperExited.branch, leadKilled.branch].sort());
+    for (const kept of [leadExited, candClosed, idleArchived]) {
+      assert.equal(fs.existsSync(kept.dir), true, `first pass must keep ${kept.id}`);
+      assert.ok(await git(repo, ['branch', '--list', kept.branch]), `first pass must keep branch ${kept.branch}`);
+    }
+
+    // Archive/unbind sessions and clear idle archive -> next GC pass reclaims disk and branches cleanly.
+    db.raw.prepare("UPDATE actor_issue_sessions SET role = 'archived' WHERE actor_id = ?").run(leadExited.id);
+    db.raw.prepare('DELETE FROM actor_issue_sessions WHERE actor_id = ?').run(candClosed.id);
+    db.raw.prepare('DELETE FROM idle_worker_archives WHERE actor_id = ?').run(idleArchived.id);
+
+    const second = await run();
+    assert.deepEqual(second.errors, []);
+    assert.equal(second.pruned.length, 3);
+    assert.deepEqual(second.prunedBranches?.sort(), [candClosed.branch, idleArchived.branch, leadExited.branch].sort());
+    for (const released of [leadExited, candClosed, idleArchived]) {
+      assert.equal(fs.existsSync(released.dir), false, `second pass must remove ${released.id}`);
+      assert.equal(await git(repo, ['branch', '--list', released.branch]), '');
+    }
   });
 
   it('local GC aborts before removal when the configured state database is unreadable', async (t) => {

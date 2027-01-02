@@ -16,10 +16,25 @@ const ONESHOT_DIR_RE = /^(?:dream|del)-.+$/;
 export const PROTECTED_KINDS = new Set(['root', 'project']);
 export const TERMINAL_STATUSES = new Set(['closed', 'exited', 'killed']);
 
-// A proven legacy idle close still owns its native session.
+// Retained idle archives and recoverable issue sessions still own their native session.
 function protectedActorStatusSql(db: DatabaseSync): string {
-  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_worker_archives'").get()
-    ? "CASE WHEN status = 'closed' AND EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = actors.id) THEN 'idle' ELSE status END AS status"
+  const hasIdleArchives = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_worker_archives' LIMIT 1").get(),
+  );
+  const hasIssueSessions = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'actor_issue_sessions' LIMIT 1").get(),
+  );
+  const clauses: string[] = [];
+  if (hasIdleArchives) {
+    clauses.push("(status = 'closed' AND EXISTS (SELECT 1 FROM idle_worker_archives WHERE actor_id = actors.id))");
+  }
+  if (hasIssueSessions) {
+    clauses.push(
+      "(status IN ('closed', 'exited') AND EXISTS (SELECT 1 FROM actor_issue_sessions b WHERE b.actor_id = actors.id AND b.role IN ('lead', 'candidate')))",
+    );
+  }
+  return clauses.length > 0
+    ? `CASE WHEN ${clauses.join(' OR ')} THEN 'idle' ELSE status END AS status`
     : 'status';
 }
 

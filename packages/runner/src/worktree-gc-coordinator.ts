@@ -27,6 +27,18 @@ interface GcActor {
   workspace?: { kind?: string; root?: string; repo?: string; branch?: string } | null;
 }
 
+function parseRetainedWorkspace(raw: unknown): GcActor['workspace'] {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as GcActor['workspace'])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function safeRealpathOrResolve(p: string): string {
   const abs = path.resolve(p);
   try {
@@ -336,36 +348,57 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
     }
     actors.push(actor);
   }
-  if (db && !deps.initial) {
-    // The active-only RPC excludes legacy GC-closed workers. Keep their
-    // paths and branches protected until a direct post restores them.
+  if (db) {
+    // The active-only RPC excludes retained terminal workers (idle archives and
+    // recoverable lead/candidate issue sessions). Keep their paths and branches
+    // protected until they are archived/unbound or restored.
+    const seenActorIds = new Set(actors.map(a => a.id));
+    const pushRetainedRow = (row: Record<string, unknown>) => {
+      const id = String(row.id ?? '').trim();
+      if (!id || seenActorIds.has(id)) return;
+      seenActorIds.add(id);
+      actors.push({
+        id,
+        status: 'idle',
+        workDir: typeof row.work_dir === 'string' ? row.work_dir : null,
+        workspace: parseRetainedWorkspace(row.workspace_json),
+      });
+    };
     try {
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='idle_worker_archives'").get()) {
-        for (const row of db.prepare(`SELECT a.id, work_dir, workspace_json FROM idle_worker_archives p
+        for (const row of db.prepare(`SELECT a.id, a.work_dir, a.workspace_json FROM idle_worker_archives p
           JOIN actors a ON a.id = p.actor_id WHERE a.status = 'closed'`).all()) {
-          actors.push({ id: String(row.id), status: 'idle', workDir: row.work_dir as string | null,
-            workspace: row.workspace_json ? JSON.parse(String(row.workspace_json)) : null });
+          pushRetainedRow(row);
+        }
+      }
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='actor_issue_sessions'").get()) {
+        for (const row of db.prepare(`SELECT DISTINCT a.id, a.work_dir, a.workspace_json FROM actor_issue_sessions b
+          JOIN actors a ON a.id = b.actor_id
+          WHERE b.role IN ('lead', 'candidate') AND a.status IN ('closed', 'exited')`).all()) {
+          pushRetainedRow(row);
         }
       }
     } catch {
-      // Archive rows are an optional compatibility aid for legacy kernels. A
-      // busy or pre-migration local store must not turn a valid actor.list
-      // response into an actor-list failure. Lease protection below remains
-      // authoritative and fails closed if its query is unavailable.
+      // Retained session/archive rows are an optional compatibility aid for local
+      // stores. A busy or pre-migration local store must not turn a valid
+      // actor.list response into an actor-list failure. Lease protection below
+      // remains authoritative and fails closed if its query is unavailable.
     }
-    try {
-      const rows = db.prepare(
-        `SELECT DISTINCT json_extract(workspace_json, '$.repo') AS repo FROM actors
-         WHERE status IN ('exited', 'closed', 'killed') AND workspace_json IS NOT NULL
-           AND json_valid(workspace_json) AND json_extract(workspace_json, '$.kind') = 'worktree'`,
-      ).all() as Array<{ repo?: string | null }>;
-      for (const row of rows) {
-        if (typeof row.repo === 'string' && row.repo.trim() !== '') {
-          sourceRepos.add(row.repo.trim());
+    if (!deps.initial) {
+      try {
+        const rows = db.prepare(
+          `SELECT DISTINCT json_extract(workspace_json, '$.repo') AS repo FROM actors
+           WHERE status IN ('exited', 'closed', 'killed') AND workspace_json IS NOT NULL
+             AND json_valid(workspace_json) AND json_extract(workspace_json, '$.kind') = 'worktree'`,
+        ).all() as Array<{ repo?: string | null }>;
+        for (const row of rows) {
+          if (typeof row.repo === 'string' && row.repo.trim() !== '') {
+            sourceRepos.add(row.repo.trim());
+          }
         }
+      } catch {
+        // Best-effort repo discovery for orphan branch/archive expiry; active protection comes from Kernel/leases.
       }
-    } catch {
-      // Best-effort repo discovery for orphan branch/archive expiry; active protection comes from Kernel/leases.
     }
   }
   for (const actor of actors) {
@@ -396,7 +429,7 @@ export async function collectAuthoritativeActiveWorktrees(deps: {
     const hasTable = db?.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worktree_leases' LIMIT 1`).get();
     // A coordinator without a local store still needs a verified lease snapshot.
     type Lease = { actorId: string; worktreePath: string; branch?: string | null; status: string };
-    const leases = db && hasTable
+    const leases = db && !deps.initial && hasTable
       ? db.prepare(
           `SELECT actor_id AS actorId, worktree_path AS worktreePath, branch, status FROM worktree_leases
            WHERE status NOT IN ('released', 'expired', 'revoked')`,
@@ -510,6 +543,7 @@ async function pruneWithLiveRechecks(
       const fresh = canCheck ? await collectAuthoritativeActiveWorktrees({
         initial,
         client: opts.client,
+        store: opts.store,
         actorListTimeoutMs: opts.actorListTimeoutMs,
       }) : null;
       report = await opts.execdClient.pruneWorktrees({

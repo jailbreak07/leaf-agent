@@ -20,6 +20,7 @@ import {
   ReadOnlyLocalStore,
   startWorktreeGcCoordinator,
 } from '../src/index.ts';
+import { collectAuthoritativeActiveWorktrees } from '../src/worktree-gc-coordinator.ts';
 
 const execFile = promisify(execFileCb);
 
@@ -291,6 +292,156 @@ describe('Terminal worktree lifecycle during WorktreeGcCoordinator scans', () =>
         'refs/heads/leaf/w-recent-exited/head',
         'refs/heads/leaf/w-running/head',
       ]);
+    } finally {
+      roStore.close();
+      await execdClient.close().catch(() => {});
+      await boundaryClient.close().catch(() => {});
+      await execd.close().catch(() => {});
+      await kernel.close().catch(() => {});
+      db.close();
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects recoverable issue sessions and idle archives across WorktreeGcCoordinator scans and reclaims after archiving or unbinding', async () => {
+    const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'leaf-session-wt-gc-'));
+    const repoDir = path.join(tmp, 'repo');
+    const baseDir = path.join(tmp, 'worktrees');
+    const dbPath = path.join(tmp, 'state.db');
+    const tracesDir = path.join(tmp, 'traces');
+    const kernelSock = path.join(tmp, 'kernel.sock');
+    const execdSock = path.join(tmp, 'execd.sock');
+    await fsp.mkdir(tracesDir, { recursive: true });
+    await initRealGitRepo(repoDir);
+
+    const db = openKernelDb(dbPath);
+    const kernel = new KernelServer(db, {
+      socketPath: kernelSock,
+      groupCommitMs: 2,
+      walCheckpointIntervalMs: 0,
+      idleSweepIntervalMs: 0,
+    });
+    const execd = createExecdDaemon({
+      socketPath: execdSock,
+      sandboxMode: 'local',
+      worktreeGc: {
+        baseDir,
+        kernelSockPath: path.join(tmp, 'unreachable', 'kernel.sock'),
+        gracePeriodMs: 30 * 60 * 1000,
+      },
+      worktreeGcIntervalMs: 0,
+      log: () => {},
+    });
+    const boundaryClient = new BoundaryClient(kernelSock);
+    const execdClient = createExecdClient({ socketPath: execdSock });
+    const roStore = new ReadOnlyLocalStore({ dbPath, tracesDir });
+
+    try {
+      await kernel.start();
+      await execd.start();
+      await boundaryClient.connect();
+
+      const driver = createWorktreeDriver('git', baseDir);
+      const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      const makeWt = async (id: string) => {
+        const branch = `leaf/${id}/head`;
+        const wt = await driver.create({ sourceDir: repoDir, id, branch });
+        await backdateTree(wt.worktreeDir, oldTime);
+        return { id, branch, dir: wt.worktreeDir };
+      };
+      const leadExited = await makeWt('w-lead-exited');
+      const candClosed = await makeWt('w-cand-closed');
+      const idleArchived = await makeWt('w-idle-archived');
+      const leadKilled = await makeWt('w-lead-killed');
+      const helperExited = await makeWt('w-helper-exited');
+
+      await boundaryClient.upsertActor({ id: 'root', kind: 'root', name: 'Root', status: 'idle', workDir: repoDir });
+      const register = async (wt: { id: string; branch: string; dir: string }, status: 'exited' | 'closed' | 'killed') => {
+        await boundaryClient.upsertActor({
+          id: wt.id,
+          kind: 'worker',
+          name: wt.id,
+          parentId: 'root',
+          status,
+          workDir: wt.dir,
+          workspace: { kind: 'worktree', id: wt.id, root: wt.dir, repo: repoDir, branch: wt.branch, writeScope: ['.'] },
+        });
+      };
+      await register(leadExited, 'exited');
+      await register(candClosed, 'closed');
+      await register(idleArchived, 'closed');
+      await register(leadKilled, 'killed');
+      await register(helperExited, 'exited');
+
+      const now = Date.now();
+      const bindSession = db.raw.prepare(
+        `INSERT INTO actor_issue_sessions (actor_id, issue_id, role, bound_work_dir, created_at)
+         VALUES (?, 'issue-1', ?, ?, ?)`,
+      );
+      bindSession.run(leadExited.id, 'lead', leadExited.dir, now);
+      bindSession.run(candClosed.id, 'candidate', candClosed.dir, now);
+      bindSession.run(leadKilled.id, 'lead', leadKilled.dir, now);
+      bindSession.run(helperExited.id, 'helper', helperExited.dir, now);
+      db.raw.prepare('INSERT INTO idle_worker_archives (actor_id, closed_at) VALUES (?, ?)').run(idleArchived.id, now);
+
+      const snap = await collectAuthoritativeActiveWorktrees({ client: boundaryClient, store: roStore });
+      assert.equal(snap.ok, true);
+      if (snap.ok) {
+        for (const kept of [leadExited, candClosed, idleArchived]) {
+          assert.ok(snap.activeWorktrees.includes(kept.dir), `snapshot must protect ${kept.id} dir`);
+          assert.ok(snap.activeActorIds.includes(kept.id), `snapshot must protect ${kept.id} id`);
+          assert.ok(snap.activeBranches.includes(kept.branch), `snapshot must protect ${kept.branch}`);
+        }
+        for (const drop of [leadKilled, helperExited]) {
+          assert.ok(!snap.activeWorktrees.includes(drop.dir), `snapshot must not protect ${drop.id} dir`);
+          assert.ok(!snap.activeActorIds.includes(drop.id), `snapshot must not protect ${drop.id} id`);
+          assert.ok(!snap.activeBranches.includes(drop.branch), `snapshot must not protect ${drop.branch}`);
+        }
+      }
+
+      const coordinator = startWorktreeGcCoordinator({
+        client: boundaryClient,
+        store: roStore,
+        execdClient,
+        runnerId: 'runner-1',
+        intervalMs: 0,
+        baseDir,
+        minAgeMs: 30 * 60 * 1000,
+      });
+
+      const first = await coordinator.runOnce();
+      assert.equal(first.ran, true);
+      assert.ok(first.report);
+      assert.equal(first.report.errors.length, 0, JSON.stringify(first.report.errors));
+      assert.equal(first.report.pruned.length, 2);
+      assert.equal(first.report.skippedActive.length, 3);
+      for (const kept of [leadExited, candClosed, idleArchived]) {
+        assert.equal(fs.existsSync(kept.dir), true, `first pass must keep ${kept.id}`);
+      }
+      for (const drop of [leadKilled, helperExited]) {
+        assert.equal(fs.existsSync(drop.dir), false, `first pass must prune ${drop.id}`);
+      }
+      assert.deepEqual((await listRefs(repoDir, 'refs/heads/leaf/')).sort(), [
+        `refs/heads/${candClosed.branch}`,
+        `refs/heads/${idleArchived.branch}`,
+        `refs/heads/${leadExited.branch}`,
+      ]);
+
+      // Archive lead, unbind candidate, and clear idle archive -> second pass reclaims all three.
+      db.raw.prepare("UPDATE actor_issue_sessions SET role = 'archived' WHERE actor_id = ?").run(leadExited.id);
+      db.raw.prepare('DELETE FROM actor_issue_sessions WHERE actor_id = ?').run(candClosed.id);
+      db.raw.prepare('DELETE FROM idle_worker_archives WHERE actor_id = ?').run(idleArchived.id);
+
+      const second = await coordinator.runOnce();
+      coordinator.stop();
+      assert.equal(second.ran, true);
+      assert.ok(second.report);
+      assert.equal(second.report.errors.length, 0, JSON.stringify(second.report.errors));
+      assert.equal(second.report.pruned.length, 3);
+      for (const released of [leadExited, candClosed, idleArchived]) {
+        assert.equal(fs.existsSync(released.dir), false, `second pass must prune ${released.id}`);
+      }
+      assert.deepEqual(await listRefs(repoDir, 'refs/heads/leaf/'), []);
     } finally {
       roStore.close();
       await execdClient.close().catch(() => {});

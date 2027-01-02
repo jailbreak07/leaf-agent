@@ -55,18 +55,42 @@ export function readDbWorktreeSnapshot(stateDbPath: string | undefined, liveOnly
     if (liveOnly && !hasActors) throw new Error('Cannot verify active workers');
     if (hasActors) {
       const hasWorkspaceJson = hasTableColumn(db, 'actors', 'workspace_json');
-      const sql = hasWorkspaceJson
-        ? `SELECT id, status, work_dir, workspace_json FROM actors`
-        : `SELECT id, status, work_dir FROM actors`;
-      const rows = db.prepare(liveOnly ? `${sql} WHERE status NOT IN ('exited', 'closed', 'killed')` : sql).all() as Array<{
-        id?: string;
-        status?: string;
-        work_dir?: string | null;
-        workspace_json?: string | null;
-      }>;
+      const hasIdleArchives = Boolean(
+        db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idle_worker_archives' LIMIT 1`).get(),
+      );
+      const hasIssueSessions = Boolean(
+        db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'actor_issue_sessions' LIMIT 1`).get(),
+      );
+      const retainedClauses: string[] = [];
+      if (hasIdleArchives) {
+        retainedClauses.push(
+          `(a.status = 'closed' AND EXISTS (SELECT 1 FROM idle_worker_archives p WHERE p.actor_id = a.id))`,
+        );
+      }
+      if (hasIssueSessions) {
+        retainedClauses.push(
+          `(a.status IN ('closed', 'exited') AND EXISTS (SELECT 1 FROM actor_issue_sessions b WHERE b.actor_id = a.id AND b.role IN ('lead', 'candidate')))`,
+        );
+      }
+      const retainedExpr = retainedClauses.length > 0 ? `(${retainedClauses.join(' OR ')})` : '0';
+      const cols = hasWorkspaceJson
+        ? `a.id, a.status, a.work_dir, a.workspace_json, CASE WHEN ${retainedExpr} THEN 1 ELSE 0 END AS retained`
+        : `a.id, a.status, a.work_dir, CASE WHEN ${retainedExpr} THEN 1 ELSE 0 END AS retained`;
+      const sql = `SELECT ${cols} FROM actors a`;
+      const rows = db
+        .prepare(liveOnly ? `${sql} WHERE a.status NOT IN ('exited', 'closed', 'killed') OR ${retainedExpr}` : sql)
+        .all() as Array<{
+          id?: string;
+          status?: string;
+          work_dir?: string | null;
+          workspace_json?: string | null;
+          retained?: number;
+        }>;
       for (const row of rows) {
         const actorId = typeof row.id === 'string' ? row.id : '';
-        const isActive = !TERMINAL_WORKTREE_ACTOR_STATUSES.has(typeof row.status === 'string' ? row.status : '');
+        const isActive =
+          !TERMINAL_WORKTREE_ACTOR_STATUSES.has(typeof row.status === 'string' ? row.status : '') ||
+          row.retained === 1;
         if (isActive) protectActor(actorId);
         if (typeof row.work_dir === 'string' && row.work_dir.trim() !== '') {
           const realWorkDir = safeRealpathOrResolve(row.work_dir.trim());
