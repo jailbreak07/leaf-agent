@@ -7,7 +7,6 @@ import { coldCache } from "@/data/cold-cache.ts";
 import { normalizeIssueReplies } from "@/data/issue-replies.ts";
 import { SyncStore } from "@/data/sync-store.ts";
 import { MessageRow } from "@/features/chat/MessageRow.tsx";
-import { preloadChatMarkdown } from "@/features/chat/ChatMarkdown.tsx";
 import { LiveLaneStore } from "@/data/live-lane.ts";
 import { IssueRepliesSection } from "@/features/issue/IssueRepliesSection.tsx";
 import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
@@ -130,7 +129,6 @@ it("keeps an open live trace and its step visible after it is attached to a refr
 });
 
 it("keeps the collapsed trace in main and issue rows, retrying and sharing one cached delivery", async () => {
-	await preloadChatMarkdown();
 	const store = new SyncStore();
 	store.dbEpoch = "trace-db";
 	const issueId = "I" + 57;

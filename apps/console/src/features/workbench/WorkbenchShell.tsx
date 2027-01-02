@@ -62,6 +62,7 @@ export interface WorkbenchPaneContext {
 }
 type WorkbenchPanelSlot = ReactNode | ((ctx: WorkbenchPaneContext) => ReactNode);
 interface WorkbenchShellProps {
+	onIssueIntent?: () => void;
 	selectedIssueId?: string | null; defaultSelectedIssueId?: string | null; onSelectIssue?: (issueId: string | null, list?: readonly string[], pending?: boolean) => void; onSelectMainChat?: () => void;
 	onCreateIssue?: () => void;
 	onOpenKanban?: () => void; onOpenArtifacts?: () => void; onOpenSettings?: () => void; onOpenSearch?: () => void; onOpenConversations?: () => void; onSelectActor?: (actorId: string) => void; onStopActor?: (actor: WireActor) => Promise<void>;
@@ -99,7 +100,7 @@ function PaneResizer({ label, min, max, now, active, edge, extraClass = "", data
 }
 export function WorkbenchShell({
 	onCreateIssue,
-	selectedIssueId: controlledIssueId, defaultSelectedIssueId = null, onSelectIssue, onSelectMainChat, onOpenKanban, onOpenArtifacts, onOpenSettings, onOpenSearch, onOpenConversations, onSelectActor, onStopActor,
+	onIssueIntent, selectedIssueId: controlledIssueId, defaultSelectedIssueId = null, onSelectIssue, onSelectMainChat, onOpenKanban, onOpenArtifacts, onOpenSettings, onOpenSearch, onOpenConversations, onSelectActor, onStopActor,
 	activeNav, stageContent, viewportWidth: viewportOverride,
 	issueDetailPanel, artifactsPanel, artifactsHasChrome = false, chatPanel, standaloneMainChatPanel, overviewPanel,
 	store = syncStore, compactPane: controlledPane, onCompactPaneChange, hideMobileHeader = false,
@@ -688,7 +689,9 @@ export function WorkbenchShell({
 				className="relative flex min-h-0 min-w-0 flex-col">
 				<div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
 					<HintScope value={!phone || visiblePane === "inbox"}>
-						<InboxRail selectedIssueId={selectedIssueId} onSelectIssue={selectIssue} onSelectPending={(item, list) => selectIssue(item.id, list, item)} onSelectMainChat={selectMainChat} mainChatVisible={!hasCustomStage && (!phone || visiblePane === "chat")} mainChatHistoryOpen={mainHistoryOpen} mainChatReadManaged={mainChatReadManaged}
+						<InboxRail onIssueIntent={onIssueIntent} selectedIssueId={selectedIssueId} onSelectIssue={selectIssue}
+							onSelectPending={(item, list) => selectIssue(item.id, list, item)} onSelectMainChat={selectMainChat}
+							mainChatVisible={!hasCustomStage && (!phone || visiblePane === "chat")} mainChatHistoryOpen={mainHistoryOpen} mainChatReadManaged={mainChatReadManaged}
 							onCreateIssue={onCreateIssue} onOrderChange={handleInboxOrderChange}
 							onOpenKanban={onOpenKanban} onOpenArtifacts={onOpenArtifacts}
 							onOpenSettings={onOpenSettings} onOpenSearch={onOpenSearch} activeNav={railActiveNav}

@@ -14,7 +14,7 @@ import { WorkbenchShell, type CompactPane, type WorkbenchArtifactRequest, type W
 import { useVisualViewportHeight } from "@/ui/feedback/use-visual-viewport.ts"; import { Button, LeafMark } from "@/ui/primitives/index.ts";
 import { lazyWithReload, retryFailedViews } from "@/ui/lazy-with-reload.ts"; import { useViewportBelow, viewMemory } from "@/ui/view-memory.ts";
 import { Component, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentType, type ErrorInfo, type FormEvent, type ReactNode } from "react";
-import { artifactTargetOf, injectArtifactDraft, useArtifactTabList } from "./artifact-draft.ts"; import { ArtifactsLibraryPage, ArtifactsPane, BranchConversation, ChatPane, IssueDetailPane, preloadRoutePanes } from "./load-core-panes.ts";
+import { artifactTargetOf, injectArtifactDraft, useArtifactTabList } from "./artifact-draft.ts"; import { ArtifactsLibraryPage, ArtifactsPane, BranchConversation, ChatPane, IssueDetailPane, preloadIssue, preloadRoutePanes } from "./load-core-panes.ts";
 import { isOnboardingReady, probeOnboardingStatusRaw } from "@/features/settings/onboarding-probe.ts"; import { currentPath, useAppRouter } from "./use-app-router.ts";
 const lazyNamed = <M, K extends keyof M>(load: () => Promise<M>, k: K) => lazyWithReload(() => load().then((m) => ({ default: m[k] as M[K] extends ComponentType<any> ? M[K] : never })));
 
@@ -435,7 +435,7 @@ const showMobileTopBar = isMobileViewport && !location.issueId && !isBranchChatR
 	<div className="flex shrink-0 items-center gap-1"><Button size="sm" className="shrink-0" onClick={() => window.location.reload()}>立即刷新</Button><Button size="sm" variant="ghost" className="shrink-0" onClick={() => setDismissedBuild(updatedBuild)}>稍后</Button></div> </div>} {showMobileTopBar &&
 <Lazy fallback={TOPBAR_FALLBACK}><TopBar mainChat={isPrimaryWorkbench && compactPane === "chat"} onNavChange={goOverview} theme={theme} onThemeChange={setTheme} onOpenCommandPalette={openPalette} /></Lazy>}
 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-	<WorkbenchShell onCreateIssue={openCreateIssue}
+	<WorkbenchShell onIssueIntent={preloadIssue} onCreateIssue={openCreateIssue}
 		activeNav={isBranchChatRoute || location.tab === "conversations" ? null : location.tab} stageContent={!isPrimaryWorkbench ? secondaryStage : undefined}
 		selectedIssueId={activeContextIssueId}
 		chatRevealSeq={issueSearch?.issueId === location.issueId ? issueSearch.nonce : artifactChat?.issueId === location.issueId ? artifactChat.seq : undefined} mainChatHistoryOpen={Boolean(mainSearch)}

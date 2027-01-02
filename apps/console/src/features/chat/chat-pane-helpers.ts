@@ -5,7 +5,7 @@ import { parseQuoteAnchor, quoteAnchor, type QuoteTarget } from "@/core/state/dr
 import { draftKeyForThread, draftKeyForIssue } from "@/core/state/drafts.ts";
 import { isAuthRequiredHoldReason, isRootActor, isRootActorId } from "@/core/state/actor-label.ts";
 import { isClosedIssue, resolveInboxMessageSeq, resolveResponsibleActorId } from "@/core/state/issue-classify.ts";
-import { isInactiveTurnStatus, normalizeTraceIssueId, scanLiveTurn, scopeLiveTurn } from "@/core/state/turn-trace.ts";
+import { isInactiveTurnStatus, normalizeTraceIssueId, scanLiveTurn, scopeLiveTurn } from "@/core/state/live-turn.ts";
 import { positiveInt } from "@/core/state/utils.ts";
 import { selectChatLiveState } from "@/data/issue-feeds.ts";
 import { issueInboxSeq } from "@/data/sync-store.ts";

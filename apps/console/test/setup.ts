@@ -23,7 +23,9 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
 // DOM layout tests exercise a warm chat and workspace, including synchronous first-frame
 // scroll measurements. The cold import boundary has its own isolated test.
 if (typeof document !== "undefined") beforeAll(async () => {
-	const { preloadChatMarkdown } = await import("@/features/chat/ChatMarkdown.tsx");
+	const { loadTimeline } = await import("@/features/chat/ChatTimeline.tsx");
+	const { preloadRefMenu } = await import("@/features/chat/ChatComposer.tsx");
+	const { preloadInboxList } = await import("@/features/workbench/InboxRail.tsx");
 	const { preloadWorkspaceStage } = await import("@/features/workbench/load-workspace.tsx");
-	await Promise.all([preloadChatMarkdown(), preloadWorkspaceStage()]);
+	await Promise.all([loadTimeline(), preloadRefMenu(), preloadInboxList(), preloadWorkspaceStage()]);
 });

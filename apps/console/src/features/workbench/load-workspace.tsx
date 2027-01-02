@@ -1,21 +1,9 @@
-import { Suspense, useState, type ComponentProps } from "react";
-import { lazyWithReload } from "@/ui/lazy-with-reload.ts";
-import type { WorkspaceStage as StageComponent } from "./WorkspaceStage.tsx";
+import { Suspense, type ComponentProps } from "react";
+import { preloadable } from "@/ui/lazy-with-reload.ts";
 
-type Stage = typeof StageComponent;
-let ready: Stage | undefined;
+const [preloadWorkspaceStage, Stage] = preloadable(() => import("./WorkspaceStage.tsx"), m => m.WorkspaceStage);
 
-export async function preloadWorkspaceStage() {
-	const { WorkspaceStage } = await import("./WorkspaceStage.tsx");
-	ready = WorkspaceStage;
-	return { default: WorkspaceStage };
+export function WorkspaceStage(props: ComponentProps<typeof Stage>) {
+	return <Suspense fallback={<div role="status" aria-busy="true" className="m-auto h-1 w-6 animate-pulse rounded-pill bg-skeleton" />}><Stage {...props} /></Suspense>;
 }
-
-const LazyStage = lazyWithReload(preloadWorkspaceStage);
-
-export function WorkspaceStage(props: ComponentProps<Stage>) {
-	// Keep a cold mount's component identity once the import resolves.
-	// Switching the wrapper on a later render would reload live preview frames.
-	const [StageView] = useState(() => ready ?? LazyStage);
-	return <Suspense fallback={null}><StageView {...props} /></Suspense>;
-}
+export { preloadWorkspaceStage };

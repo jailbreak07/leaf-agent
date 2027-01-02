@@ -2,12 +2,11 @@ import { BoundedMap } from "./bounded-map.ts";
 import type { LiveEvent, WireMessage } from "../protocol/types.ts";
 import { MAX_DETAIL_CHARS, MAX_OUTPUT_CHARS, appendCapped, capBlock, clipLine, computeSummary, firstMeaningfulLine, formatStepHumanSummary, formatToolDetail, formatToolDisplay, isUserPostCommand, pickBlock, stringifyCompactArg, trimBlock } from "./turn-trace-format.ts";
 import { asRecord, pickNumber, pickString } from "./utils.ts";
-import { CLOCK_SKEW_MS, getLatestLiveTurnIssueId, isStaleLiveTurn, isStoppedTurnStatus, normalizeTraceIssueId, resolveTurnRowKey, scanLiveTurn, scopeLiveTurn, type LiveTurnCursor, type ReconcileLiveTurnsOptions, type StepSummary, type TurnTrace, type TurnTraceStep } from "./live-turn.ts";
+import { CLOCK_SKEW_MS, matchesTurnDestination, isStaleLiveTurn, isStoppedTurnStatus, normalizeTraceIssueId, resolveTurnRowKey, scanLiveTurn, scopeLiveTurn, type LiveTurnCursor, type ReconcileLiveTurnsOptions, type StepSummary, type TurnTrace, type TurnTraceStep } from "./live-turn.ts";
 export { MAX_OUTPUT_CHARS };
 export * from "./live-turn.ts";
 interface ParsedLiveTurns { completedTurns: readonly TurnTrace[]; liveTurn: TurnTrace | null; }
 interface AttachedHistoryTraces { byMessageId: ReadonlyMap<string, TurnTrace>; standaloneTraces: readonly TurnTrace[]; }
-interface ScopedActorRunningInput { events: readonly LiveEvent[]; activeIssueId: string | null | undefined; actorRunning: boolean; actorIssueId?: string | null; actorUpdatedAt?: number; parsedTurns?: ParsedLiveTurns; }
 interface TraceCursor extends LiveTurnCursor { thinking: number; narrating: boolean; }
 interface TraceCache {
 	prefix: LiveEvent[]; completedTurns: readonly TurnTrace[];
@@ -24,10 +23,6 @@ const messageTraceCache = new WeakMap<WireMessage, CachedMessageTrace>(), metaTr
 
 export const extractMessageTurnId = (message: WireMessage) => pickString(message.meta?.turnId, message.meta?.turn_id);
 const matchesIssueScope = (turnIssue: string | null | undefined, targetIssue: string | null) => normalizeTraceIssueId(turnIssue) === targetIssue;
-// Sharing progress must not redirect follow-ups, Stop, or completed history.
-export const matchesTurnDestination = (turn: TurnTrace, issue: string | null) =>
-	turn.issueId === issue && (!turn.issueStarts || (issue ? turn.issueStarts.has(issue) : !!turn.mainInputSeq));
-
 // Replay, ring eviction and adjacent delta coalescing can replace events
 // anywhere. Compare references only, never parse a shared event twice.
 function sharedPrefix(events: readonly LiveEvent[], prev: readonly LiveEvent[]) {
@@ -54,15 +49,6 @@ export function filterParsedTurnsByIssue(parsed: ParsedLiveTurns, activeIssueId:
 		}
 	}
 	return completedTurns === parsed.completedTurns && liveTurn === parsed.liveTurn ? parsed : { completedTurns, liveTurn };
-}
-
-export function isActorRunningInThreadScope({ events, activeIssueId, actorRunning, actorIssueId = null, actorUpdatedAt = 0, parsedTurns }: ScopedActorRunningInput): boolean {
-	if (!actorRunning) return false;
-	const normalizedActive = normalizeTraceIssueId(activeIssueId), liveTurn = parsedTurns ? parsedTurns.liveTurn : scanLiveTurn(events);
-	if (liveTurn) return matchesTurnDestination(liveTurn, normalizedActive);
-	if (!matchesIssueScope(actorIssueId, normalizedActive)) return false;
-	const last = events.at(-1)?.ts ?? 0;
-	return Boolean(normalizedActive || !last || actorUpdatedAt > last + 5_000 || !getLatestLiveTurnIssueId(events));
 }
 
 function finalizeTurn(turn: TurnTrace, status: string, endTs: number): TurnTrace {

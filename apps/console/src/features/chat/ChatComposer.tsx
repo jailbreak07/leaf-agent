@@ -3,7 +3,7 @@ import { BoundedMap } from "@/core/state/bounded-map.ts";
 import { flushDraftPersistence, readDraftState, shiftChoices, writeDraftState } from "@/core/state/drafts.ts";
 import { toggleComposerDraftItem } from "@/core/state/draft-injection.ts";
 import { resolveActorPauseState } from "@/core/state/actor-label.ts";
-import { getLatestLiveTurnIssueId, normalizeTraceIssueId } from "@/core/state/turn-trace.ts";
+import { getLatestLiveTurnIssueId, normalizeTraceIssueId } from "@/core/state/live-turn.ts";
 import type { LiveLaneStore } from "@/data/live-lane.ts";
 import { useLatest } from "@/ui/use-latest.ts";
 import type { WireActor, WireMessage } from "@/core/protocol/types.ts";
@@ -21,11 +21,11 @@ import type { ColdCache } from "@/data/cold-cache.ts";
 import { useInlineRefAutocomplete } from "@/data/inline-ref-autocomplete.ts";
 import { useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
 import { accessibleFrameDocument, extractClipboardUploadFiles, extractDataTransferFiles, hasDraggedFiles, insertPastedPlainText, isOtherEditablePasteTarget, readPastedPng, toDomElement } from "@/data/upload-attachment.ts";
-import { ChatInlineRefMenu as InlineRefMenu } from "./ChatMarkdown.tsx";
+import { loadTimeline } from "./ChatTimeline.tsx";
 import { UndoCountdownBar, type UndoCountdownEntry } from "@/ui/feedback/UndoCountdownBar.tsx";
 import { useCopyFeedback } from "@/ui/feedback/draft-undo-hooks.ts";
 import { ContextualHint } from "@/ui/ContextualHint.tsx";
-import { lazyWithReload } from "@/ui/lazy-with-reload.ts";
+import { lazyWithReload, preloadable } from "@/ui/lazy-with-reload.ts";
 import { Button } from "@/ui/primitives/Button.tsx";
 import { ArrowUp, ArrowLeftRight, Clock, FileText, Loader2, Paperclip, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject } from "react";
@@ -42,6 +42,8 @@ const readSentHistory = (key: string): string[] => {
 	return entries ?? [];
 };
 onWorkspaceDraftsReset(() => { queuedDrafts.clear(); sentComposerHistory.clear(); });
+const [preloadRefMenu, InlineRefMenu] = preloadable(() => import("@/ui/feedback/InlineRefMenu.tsx"), m => m.InlineRefMenu);
+export { preloadRefMenu };
 const ImageCropDialog = lazyWithReload(() => import("@/ui/feedback/ImageCropDialog.tsx").then((m) => ({ default: m.ImageCropDialog })));
 function isVisibleComposerSurface(bar: HTMLElement | null, textarea: HTMLTextAreaElement | null): boolean {
 	if (!bar?.isConnected || !textarea?.isConnected || textarea.disabled || hasOpenNativeDialog(bar)) return false;
@@ -592,7 +594,7 @@ export function ChatComposer({
 									toggleComposerDraftItem(draftKey, c.itemId, c.text, c.sourceId, c.group);
 							}}><span className="truncate">{c.text}</span><X className="size-3 shrink-0" /></button>)}
 					</div>}
-					<InlineRefMenu items={refAuto.items} activeIndex={refAuto.activeIndex} listId={refAuto.listId} onSelect={refAuto.selectIndex} />
+					{refAuto.items.length > 0 && <Suspense fallback={null}><InlineRefMenu items={refAuto.items} activeIndex={refAuto.activeIndex} listId={refAuto.listId} onSelect={refAuto.selectIndex} /></Suspense>}
 					{isDraggingFiles && <div data-composer-drop-hint="" className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-md bg-input-surface/90 text-[13px] font-medium text-accent">松开以上传图片或文件（单个最大 {COMPOSER_UPLOAD_LIMIT_LABEL}）</div>}
 					<div className="min-h-0 overflow-y-auto overscroll-contain">
 						{quote && <div data-quote-strip="" className="mx-3 mt-2.5 flex items-start justify-between gap-2 border-l border-reply-edge pl-[9px]">
@@ -650,6 +652,7 @@ export function ChatComposer({
 								})}
 							</div>}
 						<textarea
+							onPointerDown={() => { void loadTimeline().catch(() => undefined); }}
 							{...refAuto.inputProps}
 							ref={textareaRef}
 							value={draft}

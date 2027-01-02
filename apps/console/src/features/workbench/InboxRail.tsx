@@ -4,7 +4,7 @@ import { StatusRing } from "@/ui/primitives/IssueStatusIcon.tsx";
 import { PriorityIcon } from "@/ui/primitives/PriorityIcon.tsx";
 import { showToast } from "@/ui/feedback/Toast.tsx";
 import { markIssueRead, markIssueUnread, toggleIssueFlag } from "@/data/issue-approval.ts";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
 	AlertCircle, Bookmark, Inbox, Mail, MailOpen,
 	PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Settings,
@@ -31,7 +31,7 @@ import { refreshOwnerRail, useOwnerRail, useOwnerRailStatus } from "@/data/owner
 import { shallowEqual, syncStore, useClosedIssues, useFlaggedIssueIds, useOpenIssues, useSyncSlice, useThreadMessages, useUnreadCutoverAt, type SyncStore } from "@/data/sync-store.ts";
 import { BoardHint } from "./WorkbenchChrome.tsx";
 import { ContextualHint, markHintDone } from "@/ui/ContextualHint.tsx";
-import { VirtualList } from "@/ui/markdown/VirtualList.tsx";
+import { preloadable } from "@/ui/lazy-with-reload.ts";
 import { dismissRailTooltip, LeafMark, RailTooltip } from "@/ui/primitives/index.ts";
 import { hasMainChatReadOwner, useHasMainChatReadOwner, useMainChatSeen, useMinuteNow, usePageVisible, viewMemory, writeMainChatSeen } from "@/ui/view-memory.ts";
 type InboxFilterTab = "pending" | "flag" | "done";
@@ -43,8 +43,11 @@ type InboxRow =
 	| { kind: "divider"; id: string; label: string }
 	| { kind: "issue"; id: string; item: InboxRailRowItem; zone?: "pending" | "recent" | "reading"; pending?: WireOwnerRailItem }
 	| { kind: "load_more"; id: string };
+const [preloadInboxList, VirtualList] = preloadable(() => import("@/ui/markdown/VirtualList.tsx"), m => m.VirtualList<InboxRow>);
+export { preloadInboxList };
 const EMPTY_RAIL_ITEMS: readonly WireOwnerRailItem[] = [];
 interface InboxRailProps {
+	onIssueIntent?: () => void;
 	selectedIssueId: string | null;
 	onSelectIssue: (issueId: string, list?: readonly string[]) => void;
 	onSelectPending?: (item: WireOwnerRailItem, list: readonly string[]) => void;
@@ -71,7 +74,7 @@ const RAIL_ROW_HEIGHT = 56, MOBILE_ROW_HEIGHT = 64, RECENT_DIVIDER_HEIGHT = 40;
 const FILTER_TABS: readonly { id: InboxFilterTab; label: string }[] = [{ id: "pending", label: "待处理" }, { id: "flag", label: "标记" }, { id: "done", label: "已完成" }];
 const ACTIVE_ITEM_CLS = "bg-selected text-ink", MUTED_HOVER_CLS = "text-muted hover:bg-hover hover:text-ink", INK_HOVER_CLS = "text-ink-2 hover:bg-hover hover:text-ink";
 export function InboxRail({
-	selectedIssueId, onSelectIssue, onSelectPending, onSelectMainChat, mainChatVisible = true, mainChatHistoryOpen = false, mainChatReadManaged = false, onOrderChange,
+	onIssueIntent, selectedIssueId, onSelectIssue, onSelectPending, onSelectMainChat, mainChatVisible = true, mainChatHistoryOpen = false, mainChatReadManaged = false, onOrderChange,
 	onCreateIssue, onOpenKanban, onOpenArtifacts, onOpenSettings, onOpenSearch, activeNav,
 	collapsed = false, onToggleCollapse, mobileRoot = false, hideMobileHeader = false, store = syncStore, liveLane = defaultLiveLane, fetchImpl,
 }: InboxRailProps) {
@@ -235,6 +238,9 @@ export function InboxRail({
 		} else onSelectIssue(row.id, orderedIds);
 	};
 	const [cursor, setCursor] = useState<string>(), listRef = useRef<HTMLDivElement>(null), navigating = useRef(false);
+	// Preserve scroll and focus across empty filters once the virtual list is in use.
+	const [listMounted, setListMounted] = useState(false);
+	if (rows.length && !listMounted) setListMounted(true);
 	const activeIndex = rows.findIndex(r => r.id === selectedIssueId);
 	const focusId = cursor && orderedIds.includes(cursor) ? cursor : rows[activeIndex]?.id ?? orderedIds[0];
 	useEffect(() => setCursor(undefined), [tab, selectedIssueId]);
@@ -399,12 +405,16 @@ export function InboxRail({
 							data-inbox-unread={String(unread)}
 							onPointerEnter={(e) => {
 								if (isCollapsedDesktop || request) bind.onPointerEnter(e);
-								if (item.id !== selectedIssueId) hoverPrefetch.schedule(item.id, { includeReplies: true, fetchImpl });
+								if (item.id !== selectedIssueId) {
+									onIssueIntent?.();
+									hoverPrefetch.schedule(item.id, { includeReplies: true, fetchImpl });
+								}
 							}}
 							onPointerLeave={() => { bind.onPointerLeave(); hoverPrefetch.cancel(item.id); }}
 							onPointerDown={() => hoverPrefetch.cancelExcept(item.id)}
 							onClick={e => openRow(row, e.currentTarget)}
 							onFocus={(e) => {
+								onIssueIntent?.();
 								setCursor(item.id);
 								const title = e.currentTarget.querySelector<HTMLElement>("[data-inbox-title]");
 								if (isCollapsedDesktop || (title && title.scrollWidth > title.clientWidth)) bind.onFocus(e);
@@ -611,11 +621,19 @@ export function InboxRail({
 						<span className="block text-pretty text-muted">点开标记「等你拍板」的工单查看进展，回复决定后助手会继续推进。</span>
 					</ContextualHint>
 				)}
-				<VirtualList items={rows} pinnedIndex={rows.findIndex((r) => r.id === focusId)} getKey={(row) => row.id} estimateSize={rowHeight} overscan={6} scrollKey={`inbox:${tab}`} persistScroll role="listbox"
-					ariaLabel={isCollapsedDesktop ? "工单列表项" : "工单列表"} activeIndex={activeIndex}
-					className={cx("w-full min-w-0", isCollapsedDesktop && "rail-strip")}
-					scrollClassName={cx("overscroll-contain", isCollapsedDesktop ? "no-scrollbar" : "pb-2")}
-					empty={isCollapsedDesktop ? undefined : emptyNode} renderItem={renderRow} />
+				{!listMounted && !rows.length ? (
+					<div role="listbox" aria-label={isCollapsedDesktop ? "工单列表项" : "工单列表"} className="flex min-h-0 flex-1 flex-col overflow-y-auto scroll-stable pb-2">
+						<div className="flex min-h-full items-center justify-center">{!isCollapsedDesktop && emptyNode}</div>
+					</div>
+				) : (
+					<Suspense fallback={<div aria-busy="true" className="flex min-h-0 flex-1 items-center justify-center"><span role="status" className="h-1 w-6 animate-pulse rounded-pill bg-skeleton" /></div>}>
+						<VirtualList items={rows} pinnedIndex={rows.findIndex((r) => r.id === focusId)} getKey={(row) => row.id} estimateSize={rowHeight} overscan={6} scrollKey={`inbox:${tab}`} persistScroll role="listbox"
+							ariaLabel={isCollapsedDesktop ? "工单列表项" : "工单列表"} activeIndex={activeIndex}
+							className={cx("w-full min-w-0", isCollapsedDesktop && "rail-strip")}
+							scrollClassName={cx("overscroll-contain", isCollapsedDesktop ? "no-scrollbar" : "pb-2")}
+							empty={isCollapsedDesktop ? undefined : emptyNode} renderItem={renderRow} />
+					</Suspense>
+				)}
 			</div>
 
 			{!mobileRoot && (

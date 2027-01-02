@@ -13,7 +13,8 @@ import { liveLane as defaultLiveLane, useActorLiveEvents, type LiveLaneStore } f
 import { shallowEqual, syncStore as defaultSyncStore, useSyncSlice, type SyncStore } from "@/data/sync-store.ts";
 import { VirtualList } from "@/ui/markdown/VirtualList.tsx";
 import { isDocumentVisible, subscribeVisibility, useLocalToday } from "@/ui/view-memory.ts";
-import { Loader2, MessagesSquare } from "lucide-react";
+import { EmptyMessages } from "./ChatTimeline.tsx";
+import { Loader2 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { useLiveTurnKey, useTraceExpansion } from "./chat-helpers.ts";
 import { MessageDivider, MessageRow, NoticeGroup } from "./MessageRow.tsx";
@@ -415,13 +416,7 @@ const MessageTimeline = memo(function MessageTimeline({
 				onScrollElement={handleScrollElement} onRowsChanged={canObserveRead ? scanRows : undefined} onHistoryViewingChange={onHistoryViewingChange} jumpToBottomRef={jumpToBottomRef} scrollKey={scrollKey} scrollClassName="pt-1 pb-4"
 				contentClassName={centeredClass} topSlot={loadOlderSlot}
 				onReachBottom={onLoadNewerHistory} onReachTop={hasMoreHistory && !loadingOlderHistory ? onLoadOlderHistory : undefined}
-					empty={emptyContent ??
-					<div data-message-list-empty="" className={`flex flex-col items-center gap-2 px-6 py-6 text-center ${emptyAction ? (centered ? "w-full max-w-[580px]" : "w-full max-w-[340px]") : "max-w-[280px]"}`}>
-						<span className="inline-flex size-10 items-center justify-center rounded-pill bg-well text-faint"><MessagesSquare className="size-5" aria-hidden="true" /></span>
-						<p className="text-meta font-medium text-ink-2">{emptyText}</p>
-						{emptyHint && <p className="max-w-[340px] text-caption text-muted">{emptyHint}</p>}
-						{emptyAction}
-					</div>}
+					empty={<EmptyMessages {...{ centered, emptyText, emptyHint, emptyAction, emptyContent }} />}
 				renderItem={(item, index) => {
 					const dayLabel = item.kind === "live" ? "" : formatDayLabel(item.at, today, listItems[index - 1]?.at);
 					const showUnreadDivider = item.kind === "message" && item.msg.id === firstUnreadMsgId && isMessageUnread(item.msg);

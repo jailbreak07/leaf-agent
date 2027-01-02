@@ -15,7 +15,7 @@ import { markIssueRead, unreadArtifactVersions } from "@/data/issue-approval.ts"
 import { reconcileOwnerRailAfterReply, snapshotRequestSeqs, useOwnerRailItem } from "@/data/owner-rail.ts";
 import { isMainChatMessageUnread, summarizeMainChatUnread } from "@/data/issue-feeds.ts";
 import { matchesReplyAnchor, mergeIssueMessages, useIssueReplies } from "@/data/issue-replies.ts";
-import { findLatestMessageTimestamps, isActorRunningInThreadScope, isStaleLiveTurn, matchesTurnDestination, normalizeTraceIssueId, scanLiveTurn } from "@/core/state/turn-trace.ts";
+import { findLatestMessageTimestamps, isActorRunningInThreadScope, isStaleLiveTurn, matchesTurnDestination, normalizeTraceIssueId, scanLiveTurn } from "@/core/state/live-turn.ts";
 import { confirmedChatSeq, liveLane as defaultLiveLane, useActorLiveEvents, type LiveLaneStore } from "@/data/live-lane.ts";
 import type { HistoryWindow } from "./history-window.ts";
 import { syncEngine } from "@/data/sync-engine.ts";
@@ -45,7 +45,7 @@ import {
 	formatSlowSendPreview, isQueuedMessageSettled, isInactiveActor, parseSayResponse, resolveAwaitActorId, resolveChatTargetActor, sanitizeChatExtra, threadMessages, useQuoteNavigation,
 	type ChatRetryExtra } from "./chat-pane-helpers.ts";
 import { appendRevision, recallDeliveredMessage } from "./message-revision.ts";
-import { MessageList } from "./MessageList.tsx";
+import { ChatTimeline } from "./ChatTimeline.tsx";
 import { usePendingComposerQueue } from "./use-pending-queue.ts";
 import { useMainChatReadTracking } from "./use-main-chat-read.ts";
 import { MainChatDispatchCapsule } from "./DispatchCapsule.tsx";
@@ -797,9 +797,8 @@ export function ChatPane({
 						}
 					}}>回到最新消息</button></div>}
 			{!activeIssueId && !historyAnchor && <MainChatDispatchCapsule messages={visibleMessages} actors={actorsMap} store={store} onOpenIssue={onRefClick} />}
-			<Suspense fallback={<div className="min-h-0 flex-1" aria-busy="true" />}>
 			{/* The stage dock follows the latest main messages without replacing the standalone chat's reading position. */}
-			<MessageList key={stageChat && !activeIssueId ? stageChat.nav : pendingVisit?.seq} jumpToBottomRef={jumpToBottomRef} onScrollElement={setMainScrollEl}
+			<ChatTimeline hasLiveEvents={liveEvents.length > 0} key={stageChat && !activeIssueId ? stageChat.nav : pendingVisit?.seq} jumpToBottomRef={jumpToBottomRef} onScrollElement={setMainScrollEl}
 				pendingVisit={activeIssueId ? pendingVisit : undefined} openRequests={activeRailItem?.openRequests}
 				foldNotices={activeIssueId ? !pendingVisit && !issueSearch && !highlightedMessageId : !historyAnchor && !highlightedMessageId}
 				recallableId={recallableId} onRecall={handleRecall} onEditResend={handleEditResend}
@@ -823,7 +822,6 @@ export function ChatPane({
 				issueManualUnread={activeTrackUnread && (activeRailItem ? activeRailItem.manualUnread : resolvedIssue?.manualUnread === true)} unreadCutoverAt={unreadCutoverAt}
 				onAdvanceReadSeq={activeTrackUnread && !hasIssueRepliesError ? handleAdvanceReadSeq : undefined}
 				onMarkClosedRead={activeTrackUnread && activeClosed && !hasIssueRepliesError && closedRepliesLoadedOk ? handleMarkClosedRead : undefined} />
-			</Suspense>
 			{revision && <Suspense fallback={<RevisionDialogFallback onClose={() => setRevision(undefined)} onAppend={() => edit(revision.message)} onOverwrite={() => edit(revision.message, true)} />}><LazyDialog open title="输入框已有未发送草稿" onClose={() => setRevision(undefined)}>
 				<p className="text-meta text-muted">直接改写会覆盖当前草稿，也可以追加到现有草稿末尾。</p>
 				<div className="mt-4 flex flex-wrap justify-end gap-2">

@@ -1,4 +1,4 @@
-import { createElement, lazy, type ComponentProps, type ComponentType } from "react";
+import { createElement, lazy, useState, type ComponentProps, type ComponentType } from "react";
 import { tryReloadForChunkError, type ChunkReloadOptions } from "@/core/state/chunk-reload.ts";
 
 const retries = new Set<() => void>();
@@ -13,4 +13,24 @@ export function lazyWithReload<T extends ComponentType<any>>(importer: () => Pro
 	});
 	let View = lazy(load);
 	return (props: ComponentProps<T>) => createElement(View, props);
+}
+
+// A completed preload should mount synchronously (especially for scroll measurement).
+// Pin the chosen component for this mount so a later render never remounts a cold tree.
+export function preloadable<M, T extends ComponentType<any>>(load: () => Promise<M>, pick: (module: M) => T) {
+	let pending: Promise<{ default: T }> | undefined;
+	let ready: T | undefined;
+	const preload = () => pending ??= load().then(module => {
+		ready = pick(module);
+		return { default: ready };
+	}).catch(error => {
+		pending = undefined;
+		throw error;
+	});
+	const Lazy = lazyWithReload(preload);
+	function View(props: ComponentProps<T>) {
+		const [Component] = useState(() => ready ?? Lazy);
+		return createElement(Component, props);
+	}
+	return [preload, View] as const;
 }

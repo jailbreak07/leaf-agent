@@ -195,8 +195,10 @@ describe("L2 architecture guardrail self-tests (scripts/check-arch.mjs)", () => 
 			expect(summary.initialPreloadBrotliBytes).toBeLessThan(MAX_CONSOLE_INITIAL_LOAD_BROTLI_Q4_BYTES);
 			expect(summary.preloadedJs.some((f: string) => f.startsWith("ChatPane-"))).toBe(true);
 			expect(summary.preloadedJs.some((f: string) => f.startsWith("TopBar-"))).toBe(true);
-			expect(summary.preloadedJs.some((f: string) => f.startsWith("ref-resolvers-"))).toBe(true);
-			expect(summary.preloadedJs).toHaveLength(3);
+			// The resolver is now a tiny synchronous registration in the app entry.
+			// Keep the assertion about route roots, without freezing shared chunk count.
+			expect(summary.preloadedJs.length).toBeGreaterThanOrEqual(2);
+			expect(summary.firstScreenClosureJs).toEqual(expect.arrayContaining(summary.preloadedJs));
 			// Check transitive imports too. An eager dependency can pull a lazy
 			// chunk into chat even without a modulepreload tag.
 			for (const name of ["MarkdownView", "markdown-vendor", "RuntimeOptions", "FrameHost", "artifact-host-inject", "NodePairingSection", "LocalToolsImportWizard", "desktop-contracts"]) {
@@ -223,7 +225,7 @@ describe("L2 architecture guardrail self-tests (scripts/check-arch.mjs)", () => 
 			const assetsDir = path.join(dir, "dist/assets");
 			fs.mkdirSync(assetsDir, { recursive: true });
 			const files: Record<string, string> = {
-				"index-entry1.js": opts.entryCode ?? 'import "./react-vendor-1.js";\nconsole.log("boot");\n',
+				"index-entry1.js": opts.entryCode ?? 'import "./react-vendor-1.js";\nimport "./ref-resolvers-1.js";\nconsole.log("boot");\n',
 				"react-vendor-1.js": "export const r = 1;\n",
 				"ChatPane-1.js": opts.chatCode ?? 'import "./MarkdownView-1.js";\nexport const ChatPane = 1;\n',
 				"MarkdownView-1.js": 'import "./markdown-vendor-1.js";\nexport const M = 1;\n',
@@ -235,32 +237,36 @@ describe("L2 architecture guardrail self-tests (scripts/check-arch.mjs)", () => 
 			for (const [name, src] of Object.entries(files)) {
 				fs.writeFileSync(path.join(assetsDir, name), src, "utf8");
 			}
+			const paneRole = (file: string) => file.startsWith("ChatPane-") ? "chat" : file.startsWith("TopBar-") ? "mobile-header" : undefined;
 			const tags = [
 				'<script type="module" crossorigin src="/assets/index-entry1.js"></script>',
-				...opts.htmlLinks.map((f) => `<link rel="modulepreload" crossorigin href="/assets/${f}">`),
+				...opts.htmlLinks.map((f) => `<link rel="modulepreload" crossorigin href="/assets/${f}"${paneRole(f) ? ` data-leaf-pane="${paneRole(f)}"` : ""}>`),
 			].join("\n  ");
 			fs.writeFileSync(path.join(dir, "dist/index.html"), `<!doctype html><html><head>\n  ${tags}\n</head><body></body></html>`, "utf8");
 			return dir;
 		};
 
-		// Valid root-only preload passes. Static dependencies remain runtime graph
-		// imports and must not become extra HTML preload tags.
+		// The HTML must carry the exact static closure, so the browser can request
+		// the first-screen graph without a module waterfall.
 		const validDir = makeFakeConsoleBuild({
 			htmlLinks: [
 				"ChatPane-1.js",
 				"TopBar-1.js",
 				"ref-resolvers-1.js",
+				"react-vendor-1.js",
+				"MarkdownView-1.js",
+				"markdown-vendor-1.js",
 			],
 		});
 		const summary = verifyConsoleFirstScreenBuild(validDir);
-		expect(summary.preloadedJs).toHaveLength(3);
+		expect(summary.preloadedJs).toHaveLength(6);
 		expect(summary.firstScreenClosureJs).toHaveLength(7);
 		const expectedSize = (files: string[]) => files.reduce((sum, name) => sum + zlib.brotliCompressSync(
 			fs.readFileSync(path.join(validDir, "dist/assets", name)), { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } },
 		).byteLength, 0);
 		expect(summary.initialPreloadBrotliBytes).toBe(expectedSize(summary.firstScreenClosureJs));
 		const nested = makeFakeConsoleBuild({
-			htmlLinks: summary.preloadedJs,
+			htmlLinks: [...summary.preloadedJs, "shared.js"],
 			extraAssets: {
 				"react-vendor-1.js": 'export * from "./shared.js"; import("./later.js");',
 				"shared.js": 'import "./react-vendor-1.js";',
@@ -270,23 +276,21 @@ describe("L2 architecture guardrail self-tests (scripts/check-arch.mjs)", () => 
 		fs.unlinkSync(path.join(nested, "dist/assets/shared.js"));
 		expect(() => verifyConsoleFirstScreenBuild(nested)).toThrow(/missing.*shared.js/);
 
-		// Missing first-screen root fails closed
+		// Missing any first-screen closure asset fails closed
 		const waterfallDir = makeFakeConsoleBuild({
 			htmlLinks: ["ChatPane-1.js", "TopBar-1.js"],
 		});
-		expect(() => verifyConsoleFirstScreenBuild(waterfallDir)).toThrow(/missing modulepreload.*ref-resolvers/);
+		expect(() => verifyConsoleFirstScreenBuild(waterfallDir)).toThrow(/missing modulepreload/);
 
 		// Non-first-screen heavy chunk (`CodeDiffView-1.js` or `dist-mermaid.js`) in index.html fails closed
 		const bloatedPreloadDir = makeFakeConsoleBuild({
 			htmlLinks: [
-				"ChatPane-1.js",
-				"TopBar-1.js",
-				"ref-resolvers-1.js",
+				...summary.preloadedJs,
 				"CodeDiffView-1.js",
 			],
 			extraAssets: { "CodeDiffView-1.js": "export const diff = 1;\n" },
 		});
-		expect(() => verifyConsoleFirstScreenBuild(bloatedPreloadDir)).toThrow(/must not modulepreload.*CodeDiffView-1\.js/);
+		expect(() => verifyConsoleFirstScreenBuild(bloatedPreloadDir)).toThrow(/unexpected modulepreload.*CodeDiffView-1\.js/);
 
 		// Direct static import of ChatPane into entry chunk fails closed
 		const staticLeakDir = makeFakeConsoleBuild({

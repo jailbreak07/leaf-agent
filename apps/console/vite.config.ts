@@ -1,4 +1,5 @@
 import path from "node:path";
+import { firstScreenGraph } from "./scripts/first-screen.ts";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defaultClientConditions, defineConfig, type HtmlTagDescriptor, type Plugin, type ProxyOptions, type ResolvedConfig } from "vite";
@@ -21,11 +22,6 @@ const gatewayProxy: ProxyOptions = {
 	},
 };
 
-const FIRST_SCREEN_PRELOAD_ROOTS = [
-	"/src/features/chat/ChatPane.tsx",
-	"/src/features/workbench/TopBar.tsx",
-	"/src/app/ref-resolvers.ts",
-] as const;
 function firstScreenModulePreloadPlugin(): Plugin {
 	let resolvedConfig: ResolvedConfig | undefined;
 	return {
@@ -39,47 +35,26 @@ function firstScreenModulePreloadPlugin(): Plugin {
 			handler(html, ctx) {
 				if (!ctx.bundle || !ctx.chunk) return html;
 				const base = (resolvedConfig?.base ?? "/").replace(/\/?$/, "/");
-				const trimmedHtml = html.replace(
-					/<link\s+[^>]*\brel=["']modulepreload["'][^>]*\bhref=["'](?:\/|\.\/?)*assets\/[^"']+\.js["'][^>]*>/g,
-					"",
-				);
-				const existingAssets = new Set<string>([ctx.chunk.fileName]);
-				for (const match of trimmedHtml.matchAll(/\b(?:src|href)=["']([^"']+)["']/g)) {
-					const rawUrl = match[1];
-					if (!rawUrl) continue;
-					const normalized = rawUrl.startsWith(base) ? rawUrl.slice(base.length) : rawUrl.replace(/^\.?\//, "");
-					existingAssets.add(normalized);
-				}
-
-				const chunks = Object.values(ctx.bundle).filter((item) => item.type === "chunk");
-				const roots = FIRST_SCREEN_PRELOAD_ROOTS.map((suffix) => {
-					const found = chunks.find(
-						(chunk) =>
-							chunk.facadeModuleId?.replaceAll("\\", "/").endsWith(suffix) ||
-							Object.keys(chunk.modules).some((modId) => modId.replaceAll("\\", "/").endsWith(suffix)),
-					);
-					if (!found) {
-						throw new Error(`[leaf:first-screen-modulepreload] Missing first-screen chunk for ${suffix}`);
-					}
-					return found;
-				});
-
+				const chunks = Object.values(ctx.bundle).filter(item => item.type === "chunk");
+				const { roots, closure } = firstScreenGraph(ctx.chunk, chunks);
+				// Preserve Vite's entry preloads. Discover the additional pane imports
+				// in the same HTML round trip, without warming unrelated routes.
+				const existing = new Set([...html.matchAll(/<link\b[^>]*\brel="modulepreload"[^>]*\bhref="([^"]+)"/g)].map(match => match[1]));
 				const tags: HtmlTagDescriptor[] = [];
-				for (const current of roots) {
-					if (!existingAssets.has(current.fileName)) {
-						tags.push({
-							tag: "link",
-							attrs: {
-								rel: "modulepreload",
-								crossorigin: true,
-								href: `${base}${current.fileName}`,
-							},
-							injectTo: "head",
-						});
-					}
+				for (const file of closure) {
+					const href = base + file;
+					if (file === ctx.chunk.fileName || existing.has(href)) continue;
+					const role = roots.get(file);
+					tags.push({
+						tag: "link", injectTo: "head",
+						attrs: {
+							rel: "modulepreload", crossorigin: true, href,
+							...(role && { "data-leaf-pane": role }),
+							...(role === "mobile-header" && { media: "(width < 768px)" }),
+						},
+					});
 				}
-
-				return tags.length > 0 ? { html: trimmedHtml, tags } : trimmedHtml;
+				return { html, tags };
 			},
 		},
 	};
@@ -114,14 +89,12 @@ export default defineConfig({
 	build: {
 		target: "es2023",
 		sourcemap: false,
-		modulePreload: false,
+		modulePreload: { polyfill: false },
 		rollupOptions: {
 			output: {
 				experimentalMinChunkSize: 2000,
 				manualChunks(id) {
 					const normalizedId = id.replaceAll("\\", "/");
-					// Keep the resolver preload independent of the lazy Markdown components.
-					if (normalizedId.endsWith("/src/app/ref-resolvers.ts") || normalizedId.endsWith("/src/ui/markdown/ref-registry.ts")) return "ref-resolvers";
 					// Let the sync client cache independently of the workbench. Its drafts
 					// share a barrel with the iframe script, which belongs to HTML previews.
 					if (normalizedId.endsWith("/src/data/sync-engine.ts") || normalizedId.endsWith("/platform/src/artifact-draft.ts")) return "sync-engine";
@@ -149,10 +122,8 @@ export default defineConfig({
 					) {
 						return "markdown-vendor";
 					}
-					// Keep the inline brand SVG eager and cache it with the other static icons.
-					if (normalizedId.includes("node_modules/lucide-react/") || normalizedId.endsWith("/src/ui/primitives/LeafMark.tsx")) {
-						return "icons-vendor";
-					}
+					// Keep shared icons out of route-specific manual chunks.
+					if (normalizedId.includes("node_modules/lucide-react/") || normalizedId.endsWith("/src/ui/primitives/LeafMark.tsx")) return "icons-vendor";
 					if (normalizedId.includes("node_modules/@tanstack/")) return "virtual-vendor";
 					return undefined;
 				},

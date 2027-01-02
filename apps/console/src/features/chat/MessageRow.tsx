@@ -13,7 +13,9 @@ import { isIssueClosedKind } from "@/data/sync-store-normalizers.ts";
 import { classifyMessageSource, type SyncStore } from "@/data/sync-store.ts";
 import { useCopyFeedback, useElementSelection, useSelectionQuotePosition } from "@/ui/feedback/draft-undo-hooks.ts";
 import { ReceiptBadge } from "@/ui/feedback/ReceiptBadge.tsx";
-import { MessageBody, ChatMarkdown as MarkdownView, ChatTurnTraceBlock as TurnTraceBlock } from "./ChatMarkdown.tsx";
+import { MessageBody } from "./MessageBody.tsx";
+import { MarkdownView } from "@/ui/markdown/MarkdownView.tsx";
+import { TurnTraceBlock } from "@/ui/feedback/TurnTraceBlock.tsx";
 import { Badge } from "@/ui/primitives/Badge.tsx";
 import {
 	Activity, AlertTriangle, Bell, Check, ChevronDown, Copy, CornerUpLeft, Loader2, Pencil, Settings, Trash2, Undo2, Webhook,

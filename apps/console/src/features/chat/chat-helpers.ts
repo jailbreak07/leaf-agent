@@ -10,7 +10,7 @@ import { formatQuotedMessage, type DraftQuote } from "@/core/state/draft-quote.t
 import { ApiError, type WireMessage } from "@/core/protocol/types.ts";
 import { type DraftChoice, type DraftState, clearDraftIfUnchanged, cutDraftBlock, getDraftVersion, getStorage, readDraftState, readStorage, sanitizeQuote, shiftChoices, writeDraftState, writeStorage } from "@/core/state/drafts.ts";
 import { createLocalBlobUrl, revokeLocalBlobUrl } from "@/core/state/local-blob-cache.ts";
-import { resolveTurnRowKey } from "@/core/state/turn-trace.ts";
+import { resolveTurnRowKey } from "@/core/state/live-turn.ts";
 import { errorMessage } from "@/core/state/utils.ts";
 import { composerRequestError } from "@/data/api.ts";
 import { formatAttachmentsMarkdown, isModelImageFile, uploadComposerAttachment, withComposerUploadSlot } from "@/data/upload-attachment.ts";

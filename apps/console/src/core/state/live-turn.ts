@@ -49,6 +49,20 @@ export function getLatestLiveTurnIssueId(events: readonly LiveEvent[]): string |
 	return null;
 }
 
+interface ScopedActorRunningInput { events: readonly LiveEvent[]; activeIssueId: string | null | undefined; actorRunning: boolean; actorIssueId?: string | null; actorUpdatedAt?: number; parsedTurns?: { liveTurn: TurnTrace | null }; }
+// Sharing progress must not redirect follow-ups, Stop, or completed history.
+export const matchesTurnDestination = (turn: TurnTrace, issue: string | null) =>
+	turn.issueId === issue && (!turn.issueStarts || (issue ? turn.issueStarts.has(issue) : !!turn.mainInputSeq));
+
+export function isActorRunningInThreadScope({ events, activeIssueId, actorRunning, actorIssueId = null, actorUpdatedAt = 0, parsedTurns }: ScopedActorRunningInput): boolean {
+	if (!actorRunning) return false;
+	const normalizedActive = normalizeTraceIssueId(activeIssueId), liveTurn = parsedTurns ? parsedTurns.liveTurn : scanLiveTurn(events);
+	if (liveTurn) return matchesTurnDestination(liveTurn, normalizedActive);
+	if (normalizeTraceIssueId(actorIssueId) !== normalizedActive) return false;
+	const last = events.at(-1)?.ts ?? 0;
+	return Boolean(normalizedActive || !last || actorUpdatedAt > last + 5_000 || !getLatestLiveTurnIssueId(events));
+}
+
 // Progress may cover several conversations. Only the reply channel owns text.
 export function scopeLiveTurn(turn: TurnTrace | null, issueId: string | null): TurnTrace | null {
 	if (!turn) return null;

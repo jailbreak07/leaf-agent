@@ -16,7 +16,8 @@ function elapsedLabel(start: number, now: number): string {
 export function MainChatDispatchCapsule({ messages, actors, store, onOpenIssue }: {
 	messages: readonly WireMessage[]; actors: ReadonlyMap<string, WireActor>; store: SyncStore; onOpenIssue?: (id: string) => void;
 }) {
-	const rail = useOwnerRail(store), now = useMinuteNow();
+	// Read the workbench projection without starting a second refresh lifecycle in chat.
+	const rail = useOwnerRail(store, { enabled: false }), now = useMinuteNow();
 	const latestUserAt = [...messages].reverse().find((m) => m.role === "user")?.createdAt ?? 0;
 	const item = useMemo(() => {
 		const candidates = [...(rail?.pending ?? []), ...(rail?.recent ?? [])].filter((it) => it.createdAt >= latestUserAt - 1_000);
