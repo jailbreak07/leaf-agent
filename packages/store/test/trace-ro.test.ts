@@ -11,10 +11,12 @@ import {
   TraceUnavailableError,
   listTraceTurns,
   readTraceTurn,
+  resolveTraceMessageId,
   traceOverview,
   type ContextSizes,
   type TurnContextManifest,
 } from '../src/index.ts';
+import { traceDeliveries } from '../src/trace-ro/turns.ts';
 
 
 function makeTestTraceDb() {
@@ -77,6 +79,40 @@ function persistManifestRow(
 }
 
 describe('trace-ro inherited prefix sizing and multi-step overview accounting', () => {
+  it('resolves worker reports and worker-consumed inbox commands in both reference formats', (t) => {
+    const { db, tracesDir, cleanup } = makeTestTraceDb();
+    t.after(cleanup);
+    const sizes: ContextSizes = {
+      system: { chars: 0, estimatedTokens: 0 }, memory: { chars: 0, estimatedTokens: 0 },
+      handoff: { chars: 0, estimatedTokens: 0 }, world: { chars: 0, estimatedTokens: 0 },
+      embed: { chars: 0, estimatedTokens: 0 }, history: { chars: 0, estimatedTokens: 0 },
+    };
+    const manifest: TurnContextManifest = {
+      version: 1,
+      requests: [{ mode: 'api', kind: 'main', model: 'test', at: 100, systemPrompt: null,
+        memories: { block: null, included: [], excluded: [] }, compactHandoff: null, worldSnapshot: null, embeds: [],
+        historyAndTools: { messages: [{ role: 'user', content: 'work' }] }, steps: [], response: 'done', sizes }],
+    };
+    persistManifestRow(db, tracesDir, { messageId: 'worker-tool-turn', actorId: 'worker-1', turnId: 'worker-tool-turn', createdAt: 100, manifest, sizes, mode: 'api', requestCount: 1, issueIds: ['I100'] });
+    persistManifestRow(db, tracesDir, { messageId: 'worker-report-turn', actorId: 'worker-1', turnId: 'worker-report-turn', createdAt: 200, manifest, sizes, mode: 'api', requestCount: 1, issueIds: ['I100'] });
+    const report = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at)
+      VALUES ('root', 'worker-1', 'report', ?, 201, 201) RETURNING seq`).get(JSON.stringify({ text: '汇报完成' })) as { seq: number };
+    assert.equal(resolveTraceMessageId(db.raw, `inbox:${report.seq}`, 'worker-1', 'I100'), 'worker-report-turn');
+    assert.equal(resolveTraceMessageId(db.raw, `inbox:root:${report.seq}`, 'worker-1', 'I100'), 'worker-report-turn');
+    const turns = listTraceTurns(db.raw, { actorId: 'worker-1' });
+    const header = turns.find((row) => row.messageId === 'worker-report-turn')!;
+    const previous = turns.find((row) => row.messageId === 'worker-tool-turn')!;
+    assert.equal(traceDeliveries(db.raw, previous, 'I100'), undefined);
+    assert.equal(traceDeliveries(db.raw, header, 'I100')?.[0]?.text, '汇报完成');
+
+    const command = db.raw.prepare(`INSERT INTO inbox (target_actor_id, sender_id, kind, payload, deliver_at, created_at)
+      VALUES ('worker-1', 'root', 'message', ?, 300, 300) RETURNING seq`).get(JSON.stringify({ text: '继续执行' })) as { seq: number };
+    db.raw.prepare(`INSERT INTO messages_meta (id, actor_id, turn_id, role, kind, summary, created_at, meta)
+      VALUES ('worker-command-input', 'worker-1', 'worker-command-turn', 'user', 'user', '继续执行', 301, ?)`).run(JSON.stringify({ inboxSeq: command.seq }));
+    persistManifestRow(db, tracesDir, { messageId: 'worker-command-turn', actorId: 'worker-1', turnId: 'worker-command-turn', createdAt: 302, manifest, sizes, mode: 'api', requestCount: 1 });
+    assert.equal(resolveTraceMessageId(db.raw, `inbox:${command.seq}`, 'worker-1'), 'worker-command-turn');
+  });
+
   it('subtracts <memory> from inheritedSizes.system on CLI resume and uses UTF-8 byte token estimates', async (t) => {
     const { db, tracesDir, cleanup } = makeTestTraceDb();
     t.after(cleanup);
@@ -378,7 +414,7 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
   it('normalizes duplicate turn: prefixes when filtering trace turns by turnId', async (t) => {
     const { db, tracesDir, cleanup } = makeTestTraceDb();
     t.after(cleanup);
-    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 10)`);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Master', 'idle', 10)`);
 
     const sizes: ContextSizes = {
       system: { chars: 10, estimatedTokens: 3 },
@@ -391,7 +427,7 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     const canonicalTurnId = 'turn:runner-2:1537133-7d85c549:s254:1798682402457';
     persistManifestRow(db, tracesDir, {
       messageId: 'msg-prefixed-1',
-      actorId: 'agent1',
+      actorId: 'root',
       turnId: canonicalTurnId,
       createdAt: 2000,
       manifest: {
@@ -414,7 +450,7 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
       `turn:${canonicalTurnId}`,
       `turn:turn:${canonicalTurnId}`,
     ]) {
-      const matched = listTraceTurns(db.raw, { actorId: 'agent1', turnId: candidate });
+      const matched = listTraceTurns(db.raw, { actorId: 'root', turnId: candidate });
       assert.equal(matched.length, 1, `expected match for ${candidate}`);
       assert.equal(matched[0]!.messageId, 'msg-prefixed-1');
       assert.equal(matched[0]!.turnId, canonicalTurnId);
@@ -424,7 +460,7 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
   it('degrades a single >32 MiB referenced tool output blob to a bounded placeholder without failing readTraceTurn', async (t) => {
     const { db, tracesDir, cleanup } = makeTestTraceDb();
     t.after(cleanup);
-    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('agent1', 'root', 'Master', 'idle', 10)`);
+    db.raw.exec(`INSERT INTO actors (id, kind, name, status, updated_at) VALUES ('root', 'root', 'Master', 'idle', 10)`);
 
     const oversizedBytes = MAX_STEPS_DECOMPRESS_BYTES + 1024 * 1024; // 33 MiB
     const oversizedBuf = Buffer.alloc(oversizedBytes, 0x41); // highly compressible zstd payload
@@ -462,7 +498,7 @@ describe('trace-ro inherited prefix sizing and multi-step overview accounting', 
     };
     persistManifestRow(db, tracesDir, {
       messageId: 'msg-oversized-blob',
-      actorId: 'agent1',
+      actorId: 'root',
       turnId: 'turn-oversized-1',
       createdAt: 3000,
       manifest,

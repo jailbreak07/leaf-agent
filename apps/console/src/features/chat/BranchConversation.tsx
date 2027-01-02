@@ -27,7 +27,7 @@ import { VirtualList } from "@/ui/markdown/VirtualList.tsx";
 import { Badge, useCopyFeedback, useElementSelection, useMinuteNow } from "@/ui/index.ts";
 import { Button } from "@/ui/primitives/Button.tsx";
 import { useLatest } from "@/ui/use-latest.ts";
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Cpu, GitBranch, Loader2, MessagesSquare, Paperclip, Pencil, RefreshCw, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowUpRight, Check, ChevronDown, Cpu, GitBranch, Loader2, MessagesSquare, Paperclip, Pencil, RefreshCw, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChatRuntimeReauth } from "./ChatRuntimeStatusStrip.tsx";
@@ -126,8 +126,8 @@ function WorkerInstruction({ text, issueId, store, onRefClick, activeArtifactTar
 	</div>;
 }
 
-function BranchMessageRow({ entry, now, pending, author, highlighted, draftKey, issueId, store, onQuote, onEditResend, onRefClick, activeArtifactTarget }: {
-	entry: Extract<BranchEntry, { kind: "message" }>; now: number; pending?: boolean; author: string; highlighted: boolean; draftKey: string; issueId?: string | null; store: SyncStore;
+function BranchMessageRow({ entry, now, pending, author, highlighted, draftKey, issueId, actorId, store, onQuote, onEditResend, onRefClick, activeArtifactTarget }: {
+	entry: Extract<BranchEntry, { kind: "message" }>; now: number; pending?: boolean; author: string; highlighted: boolean; draftKey: string; issueId?: string | null; actorId: string; store: SyncStore;
 	onQuote?: (quote: DraftQuote) => void; onEditResend?: () => void; onRefClick?: (refTarget: string) => void; activeArtifactTarget?: string | null;
 }) {
 	const role = entry.from === "user" ? "user" : entry.from === "system" || entry.from === "hook" ? "system" : "agent";
@@ -142,7 +142,7 @@ function BranchMessageRow({ entry, now, pending, author, highlighted, draftKey, 
 				{mail === "report" && <span className="shrink-0 text-muted">向上级汇报</span>}
 				<time className="shrink-0 text-[11px] text-faint num-tabular">{formatLocalTime(entry.at, now) || "--:--"}</time>
 				{pending && <span className="inline-flex items-center gap-1 text-[11px] text-muted"><Loader2 className="size-3 animate-spin" aria-hidden="true" />发送中…</span>}
-				<MessageActionButtons store={store} readOnly={Boolean(mail)} message={{ role, id: entry.id, text: entry.text, pending }} authorLabel={author} scopeKey={draftKey} onQuote={onQuote} onEditResend={pending ? undefined : onEditResend} selectedSnippet={selectedText} onQuoteSnippet={onQuoteSnippet} />
+				<MessageActionButtons store={store} readOnly={Boolean(mail)} message={{ role, id: entry.id, text: entry.text, pending }} actorId={actorId} authorLabel={author} scopeKey={draftKey} onQuote={onQuote} onEditResend={pending ? undefined : onEditResend} selectedSnippet={selectedText} onQuoteSnippet={onQuoteSnippet} />
 			</header>
 			<div ref={bodyRef} onMouseUp={syncSelection} onKeyUp={syncSelection} className={`w-full min-w-0 text-ink ${pending ? "opacity-75" : ""}`}>
 				{instruction ? <WorkerInstruction text={entry.text} issueId={issueId} store={store} onRefClick={onRefClick} activeArtifactTarget={activeArtifactTarget} /> : <MessageBody source={entry.text} issueId={issueId} store={store} onRefClick={onRefClick} activeArtifactTarget={activeArtifactTarget} />}
@@ -679,6 +679,11 @@ export function BranchConversation({
 				</div>
 				<div className={`flex shrink-0 items-center gap-1.5 ${editingName ? "max-sm:hidden" : ""}`}>
 					{brief && <button type="button" aria-label="查看任务指令" className="shrink-0 whitespace-nowrap text-caption font-medium text-accent hover:underline" onClick={() => composerProps.onJumpToQuote(brief.key)}><span className="max-sm:hidden">查看任务</span>指令</button>}
+					<a
+						href={resolveApiUrl(`/traces?actor=${encodeURIComponent(actor.id)}`)} target="_blank" rel="noreferrer"
+						data-branch-traces="" aria-label="查看完整轨迹" title="查看完整轨迹"
+						className="inline-flex h-7 shrink-0 items-center gap-1 rounded-sm px-1.5 text-caption text-muted transition-colors hover:bg-hover hover:text-ink"
+					><Activity className="size-3.5" aria-hidden="true" /><span className="max-sm:hidden">查看完整轨迹</span></a>
 					{showContextCard &&
 						<button
 							type="button" data-branch-context-toggle="" aria-expanded={contextOpen} aria-label={contextOpen ? "收起分支信息" : "展开分支信息"} title={contextOpen ? "收起分支信息" : "展开分支信息"}
@@ -738,20 +743,33 @@ export function BranchConversation({
 						return <>
 							{dayLabel && <MessageDivider label={dayLabel} />}
 							{item.kind === "live" || item.kind === "steps" ? (
-								<article data-live-stream-tail={item.kind === "live" ? "" : undefined} data-row-key={item.kind === "live" ? item.key : undefined} data-branch-steps={item.kind === "steps" ? item.trace.steps.length : undefined} className={item.kind === "live" ? "space-y-1.5 px-4 pt-1 pb-2" : "px-4 py-1"}>
-									<TurnTraceBlock live={item.kind === "live"} trace={item.trace} actorId={actor.id} actorName={actorCtx.title}
+								<article data-live-stream-tail={item.kind === "live" ? "" : undefined} data-row-key={item.kind === "live" ? item.key : undefined} data-branch-steps={item.kind === "steps" ? item.trace.steps.length : undefined} className={`${item.kind === "live" ? "space-y-1.5 px-4 pt-1 pb-2" : "px-4 py-1"} group`}>
+									<div className="flex items-start gap-1">
+									<TurnTraceBlock className="min-w-0 flex-1" live={item.kind === "live"} trace={item.trace} actorId={actor.id} actorName={actorCtx.title}
 										loadSteps={turnStepsLoader(item.trace, store.dbEpoch, actor.id)}
 										statusLine={item.kind === "live" ? sanitizeLiveTurnStatusLine(actorStatusLine(actor as { statusLine?: unknown })) : undefined} fallbackTs={item.kind === "live" ? liveFallbackTs : 0} rowKey={item.key}
 										open={item.kind === "live" && items.length === 0 ? !collapsedLiveTraces.has(item.key) : openTraces.has(item.key)}
 										onToggle={() => { if (item.kind === "live" && items.length === 0) setCollapsedLiveTraces((prev) => toggleSetItem(prev, item.key)); else toggleTrace(item.key); }}
 										openGroups={openTraceGroups.get(item.key)} onToggleGroup={(gid) => toggleTraceGroup(item.key, gid)}
 										openSteps={openTraceSteps.get(item.key)} onToggleStep={(sid) => toggleTraceStep(item.key, sid)} />
+									{item.kind === "steps" && (() => {
+										const ref = item.trace.stepSummary?.ref;
+										const params = new URLSearchParams({ actor: actor.id });
+										if (ref) params.set("messageId", ref);
+										else if (item.trace.turnId) params.set("turn", item.trace.turnId);
+										return <a
+											href={resolveApiUrl(`/traces?${params.toString()}`)} target="_blank" rel="noreferrer"
+											data-step-turn-trace="" aria-label="看轨迹" title="看轨迹"
+											className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-muted opacity-0 transition-opacity hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100"
+										><Activity className="size-[15px]" aria-hidden="true" /></a>;
+									})()}
+									</div>
 								</article>
 							) :
 								<BranchMessageRow
 									entry={item.entry} now={now} pending={item.pending} author={authorOf(item.entry.from)} highlighted={matchesMessageId({ id: item.entry.id }, highlightedMsgId)} draftKey={draftKey}
 									onEditResend={ended ? undefined : () => { appendRevision(draftKey, item.entry); textareaRef.current?.focus(); }}
-									issueId={linkedIssueId} store={store} onQuote={ended ? handleQuoteEndedMessage : handleQuoteMessage} onRefClick={handleRefClick} activeArtifactTarget={activeArtifactTarget} />}
+									issueId={linkedIssueId} actorId={actor.id} store={store} onQuote={ended ? handleQuoteEndedMessage : handleQuoteMessage} onRefClick={handleRefClick} activeArtifactTarget={activeArtifactTarget} />}
 						</>;
 					}} />
 			</div>

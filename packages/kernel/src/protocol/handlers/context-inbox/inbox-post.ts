@@ -118,7 +118,7 @@ export function execInboxPost(
   // Both direct CLI writes and boundary posts reach here after lease validation.
   // Only persist the join key. The final steps may arrive after this post.
   const reportTurnId =
-    targetActorId === 'user' &&
+    targetActorId !== leaseActorId &&
     msg.senderId === leaseActorId &&
     (msg.kind === 'message' || msg.kind === 'issue_say' || msg.kind === 'report')
       ? msg.turnId

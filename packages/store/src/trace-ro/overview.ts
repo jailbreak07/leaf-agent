@@ -132,13 +132,16 @@ export function traceOverview(
     // Keep the live actor selector useful without loading thousands of exited historical workers:
     // include root + active actors, a bounded recent window, filter-scoped actors, and actors on the current page.
     const activeCap = Math.max(recentActorLimit * 4, MAX_RECENT_TRACE_ACTOR_LIMIT);
+    const canaryFilter = opts.selectedActorId === '__leaf_release_canary__' ? '' : " AND id <> '__leaf_release_canary__'";
     const activeActorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors
-      WHERE kind = 'root' OR (kind = 'worker' AND status IN ('idle','running','held','waiting'))
+      WHERE (kind = 'root' OR (kind = 'worker' AND status IN ('idle','running','held','waiting')))
+        ${canaryFilter}
       ORDER BY updated_at DESC, id LIMIT ?`).all(activeCap) as OverviewActorRow[];
     for (const row of activeActorRows) addActorRow(row);
 
     const recentActorRows = db.prepare(`SELECT id,name,status,parent_id,issue_id,updated_at FROM actors
-      ORDER BY updated_at DESC, id LIMIT ?`).all(recentActorLimit) as OverviewActorRow[];
+      WHERE id <> '__leaf_release_canary__' OR ? = '__leaf_release_canary__'
+      ORDER BY updated_at DESC, id LIMIT ?`).all(opts.selectedActorId ?? '', recentActorLimit) as OverviewActorRow[];
     for (const row of recentActorRows) addActorRow(row);
 
     if (opts.selectedIssueId) {

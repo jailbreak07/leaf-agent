@@ -148,6 +148,31 @@ function traceMessageForTurn(
   return typeof row?.id === 'string' ? row.id : null;
 }
 
+function traceMessageForActorAt(
+  db: DatabaseSync,
+  actorId: string,
+  postedAt: number,
+  issueId?: string,
+): string | null {
+  const conditions = [
+    `m.actor_id = ? AND m.role = 'assistant' AND instr(m.meta, '"contextManifestCasSha256"') > 0
+      AND json_valid(m.meta) AND json_type(m.meta, '$.contextManifestCasSha256') = 'text'`,
+    `(json_extract(m.meta, '$.detailsReclaimed') = 1 OR EXISTS (
+      SELECT 1 FROM trace_context_refs r WHERE r.message_id=m.id
+        AND r.sha256=json_extract(m.meta,'$.contextManifestCasSha256')
+    ))`,
+  ];
+  const args: Array<string | number> = [actorId];
+  if (issueId) {
+    conditions.push(`EXISTS (SELECT 1 FROM json_each(m.meta,'$.contextSummary.issueIds') j WHERE j.value=?)`);
+    args.push(issueId);
+  }
+  const row = db.prepare(`SELECT m.id FROM messages_meta m WHERE ${conditions.join(' AND ')}
+    ORDER BY CASE WHEN m.created_at >= ? THEN 0 ELSE 1 END,
+      ABS(m.created_at - ?), m.created_at, m.rowid LIMIT 1`).get(...args, postedAt, postedAt) as { id?: string } | undefined;
+  return typeof row?.id === 'string' ? row.id : null;
+}
+
 /** Resolve Console's inbox-backed message IDs to the assistant trace message that produced them. */
 export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?: string, issueId?: string): string | null {
   const normalized = normalizeTraceMessageId(rawId);
@@ -158,15 +183,35 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
   const inbox = db.prepare(`SELECT target_actor_id, sender_id, payload, created_at FROM inbox WHERE seq = ?`).get(ref.seq) as {
     target_actor_id?: string; sender_id?: string; payload?: string; created_at?: number;
   } | undefined;
-  if (!inbox || inbox.target_actor_id !== 'user' || (actorId && actorId !== inbox.sender_id) || (ref.actorId && ref.actorId !== inbox.sender_id)) return null;
+  if (!inbox || (ref.actorId && ref.actorId !== inbox.target_actor_id && ref.actorId !== inbox.sender_id)) return null;
   const payload = safeParseJson<Record<string, unknown>>(typeof inbox.payload === 'string' ? inbox.payload : null, {});
   const payloadTurn = [payload.turnId, payload.turn_id].find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
-  const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), actorId ?? inbox.sender_id, issueId, inbox.created_at) : null;
-  if (byPayload) return byPayload;
+  const sender = typeof inbox.sender_id === 'string' ? inbox.sender_id : '';
+  const target = typeof inbox.target_actor_id === 'string' ? inbox.target_actor_id : '';
+  // A worker's report is produced by the sender. Its payload normally carries
+  // the turn id, while older posts need a timestamp-based assistant-row lookup.
+  if ((!actorId || actorId === sender) && sender && sender !== 'user') {
+    const byPayload = payloadTurn ? traceMessageForTurn(db, payloadTurn.trim(), sender, issueId, inbox.created_at) : null;
+    if (byPayload) return byPayload;
+    const fallback = traceMessageForActorAt(db, sender, Number(inbox.created_at ?? 0), issueId);
+    if (fallback) return fallback;
+  }
+  // A command is consumed by the target worker. The user-role inbox marker is
+  // the most precise join, with turn_attempt_inbox as a compatibility fallback.
+  if (actorId && actorId === target) {
+    const row = db.prepare(`SELECT turn_id FROM messages_meta
+      WHERE actor_id = ? AND role = 'user' AND json_valid(meta)
+        AND json_extract(meta, '$.inboxSeq') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(target, ref.seq) as { turn_id?: string } | undefined;
+    if (row?.turn_id) {
+      const byInboxSeq = traceMessageForTurn(db, String(row.turn_id), target, issueId);
+      if (byInboxSeq) return byInboxSeq;
+    }
+  }
   try {
     const attempt = db.prepare(`SELECT a.turn_id, a.actor_id FROM turn_attempt_inbox l JOIN turn_attempts a
       ON a.actor_id = l.actor_id AND a.attempt_id = l.attempt_id
-      WHERE l.inbox_seq = ? ORDER BY a.updated_at DESC, a.attempt_num DESC LIMIT 1`).get(ref.seq) as { turn_id?: string; actor_id?: string } | undefined;
+      WHERE l.inbox_seq = ? ${actorId ? 'AND a.actor_id = ?' : ''}
+      ORDER BY a.updated_at DESC, a.attempt_num DESC LIMIT 1`).get(...(actorId ? [ref.seq, actorId] : [ref.seq])) as { turn_id?: string; actor_id?: string } | undefined;
     return attempt?.turn_id ? traceMessageForTurn(db, String(attempt.turn_id), actorId ?? attempt.actor_id, issueId) : null;
   } catch {
     return null;
@@ -176,18 +221,29 @@ export function resolveTraceMessageId(db: DatabaseSync, rawId: string, actorId?:
 /** Read actual owner-facing deliveries. A command string alone does not
  * establish whether a post succeeded or what a file-backed post contained. */
 export function traceDeliveries(db: DatabaseSync, header: TraceTurnHeader, issueId?: string): TraceTurn['deliveries'] {
+  const start = Math.max(0, header.createdAt - 3_600_000);
+  const end = header.createdAt + 60_000;
   const rows = db.prepare(`SELECT seq, kind, ref_id, payload, created_at FROM inbox
-    WHERE sender_id = ? AND target_actor_id = 'user' AND kind IN ('message','report','issue_say')
-      AND json_valid(payload) AND COALESCE(json_extract(payload,'$.turnId'),json_extract(payload,'$.turn_id')) = ?
-    ORDER BY created_at, seq`).all(header.actorId, header.turnId);
+    WHERE sender_id = ? AND target_actor_id <> sender_id AND kind IN ('message','report','issue_say')
+      AND json_valid(payload) AND (
+        COALESCE(json_extract(payload,'$.turnId'),json_extract(payload,'$.turn_id')) = ?
+        OR (COALESCE(json_extract(payload,'$.turnId'),json_extract(payload,'$.turn_id')) IS NULL
+          AND created_at BETWEEN ? AND ?)
+      ) ORDER BY created_at, seq`).all(header.actorId, header.turnId, start, end);
   const deliveries: NonNullable<TraceTurn['deliveries']> = [];
   for (const row of rows) {
     const payload = safeParseJson<Record<string, unknown>>(String(row.payload), {});
+    const payloadTurn = [payload.turnId, payload.turn_id].find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    if (payloadTurn && payloadTurn !== header.turnId) continue;
     const bindings = [row.ref_id, payload.issueId, payload.issue, ...(Array.isArray(payload.issueIds) ? payload.issueIds : [])]
       .filter((v): v is string => typeof v === 'string' && /^I\d+$/.test(v));
-    if (issueId && (!bindings.length || bindings.some(id => id !== issueId))) continue;
+    if (issueId && bindings.length > 0 && !bindings.includes(issueId)) continue;
     const text = [payload.text, payload.body, payload.message].find((v): v is string => typeof v === 'string' && !!v.trim());
-    if (!text || traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at)) !== header.messageId) continue;
+    if (!text) continue;
+    const matchedMessage = payloadTurn
+      ? traceMessageForTurn(db, header.turnId, header.actorId, undefined, Number(row.created_at))
+      : traceMessageForActorAt(db, header.actorId, Number(row.created_at), issueId);
+    if (matchedMessage !== header.messageId) continue;
     deliveries.push({
       seq: Number(row.seq), kind: String(row.kind), text, createdAt: Number(row.created_at),
       ...(bindings[0] ? { issueId: bindings[0] } : {}),
@@ -321,6 +377,7 @@ export function buildTraceTurnsQuery(filter: TraceFilter = {}): {
     ))`,
   ];
   const args: Array<string | number> = [];
+  if (filter.actorId !== '__leaf_release_canary__') conditions.push("m.actor_id <> '__leaf_release_canary__'");
   if (filter.actorId) { conditions.push('m.actor_id = ?'); args.push(filter.actorId); }
   if (filter.messageId) {
     const messageId = normalizeTraceMessageId(filter.messageId);

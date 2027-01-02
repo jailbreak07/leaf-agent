@@ -633,6 +633,18 @@ async function selectAnchor(id,kind){
       if(found)detailCache.set(found.messageId||id,found);
     }
     if(!found)return false;
+    const foundActor=overview?.actors?.find(a=>a.id===found.actorId);
+    const foundIsWorker=foundActor ? Boolean(foundActor.parentId) : found.actorId !== '__leaf_release_canary__';
+    if(!activeActorId && found.actorId && foundIsWorker){
+      activeActorId=found.actorId;
+      const scoped=new URL('/api/traces/overview',location.origin);
+      forwardParams(scoped);
+      const page=await api(scoped);
+      turns=page.turns||[];
+      nextCursor=page.nextCursor||null;
+      overview=page;
+      drawSelectors();
+    }
     if(!turns.some(t=>t.messageId===found.messageId))turns.unshift({...found,pinned:true});
     await selectTurn(found);
     return true;

@@ -263,6 +263,8 @@ describe("Main history paging and settled worker branch replies", () => {
 			const expected = [brief.ref, "1", followup.ref, "1", report.ref];
 			expect(order()).toEqual(expected);
 			expect(host.textContent).toContain("向上级汇报");
+			expect(host.querySelector('[data-branch-steps]')?.className).toContain("group");
+			expect(host.querySelector('[data-step-turn-trace]')).not.toBeNull();
 			act(() => button("查看任务指令").click());
 			expect(host.querySelector('[data-quote-highlighted="true"]')?.getAttribute("data-branch-message")).toBe(brief.ref);
 			act(() => root.render(null));

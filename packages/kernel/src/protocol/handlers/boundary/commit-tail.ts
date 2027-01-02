@@ -115,7 +115,8 @@ export function finishBoundaryCommit(input: BoundaryCommitTailInput): BoundaryCo
         }
         // API post is committed with the tool result. Keep explicit lease fields
         // intact so the inbox guard still rejects partial or mismatched identities.
-        const outbound = verifiedTurnId && senderId === boundary.actorId && msg.targetActorId === 'user'
+        const outbound = verifiedTurnId && senderId === boundary.actorId && msg.targetActorId !== senderId
+          && (msg.kind === 'message' || msg.kind === 'issue_say' || msg.kind === 'report')
           && msg.turnId === undefined && msg.leaseEpoch === undefined
           ? { ...sanitizedMsg, turnId: verifiedTurnId, leaseEpoch: verifiedLeaseEpoch }
           : sanitizedMsg;

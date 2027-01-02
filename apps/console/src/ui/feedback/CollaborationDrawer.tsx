@@ -2,8 +2,8 @@ import type { WireActor } from "@/core/protocol/types.ts";
 import { actorMatchesIssue, collaborationStatus, describeActorContext, extractWorkBasis, formatWorkBasisRef, isActiveActor, isRootActor, selectRecentCompletedCollaborators, selectStageCollaborators } from "@/core/state/actor-label.ts";
 import { COLLABORATION_DRAWER_WIDTH } from "@/core/state/multipane-state.ts";
 import { formatLocalTime, formatRelativeTime, formatShortMonthDayTime } from "@/core/state/relative-time.ts";
-import { hasOpenNativeDialog, isImeComposing, listenWindow, pickString, toggleSetItem, trapTabFocus } from "@/core/state/utils.ts";
-import { Square, X } from "lucide-react";
+import { hasOpenNativeDialog, isImeComposing, listenWindow, pickString, resolveApiUrl, toggleSetItem, trapTabFocus } from "@/core/state/utils.ts";
+import { Activity, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { formatWorkerElapsed, summarizeCollaborationPresence } from "../primitives/CollaborationIcon.tsx";
 import { useBackdropDismiss, useRestoreFocus } from "../primitives/Dialog.tsx";
@@ -146,6 +146,11 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 													className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-danger-edge/70 bg-danger-surface/60 px-2 text-[11.5px] font-medium text-danger-ink transition-colors hover:bg-danger-surface disabled:opacity-50">
 													<Square className="size-2.5 fill-current" aria-hidden="true" /><span>{stoppingIds.has(actor.id) ? "停止中…" : "停止"}</span>
 												</button>}
+														<a
+															href={resolveApiUrl(`/traces?actor=${encodeURIComponent(actor.id)}`)} target="_blank" rel="noreferrer"
+															data-collaborator-trace={actor.id} aria-label="查看完整轨迹" title="查看完整轨迹"
+															className="inline-flex size-7 items-center justify-center rounded-[6px] text-muted transition-colors hover:bg-hover hover:text-ink"
+														><Activity className="size-3.5" aria-hidden="true" /></a>
 											</div>
 										</div>
 										<div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] leading-4 text-faint num-tabular">
@@ -174,7 +179,14 @@ export function CollaborationDrawer({ open, modal = true, title = "后台进展"
 												<div className="flex min-w-0 items-center gap-1.5"><span className="size-1.5 shrink-0 rounded-pill bg-faint/50" aria-hidden="true" /><span className="min-w-0 truncate text-[13px] font-medium text-ink-2">{ctx.title}</span></div>
 												{ctx.issueTitle && ctx.issueTitle !== ctx.title && <p className="line-clamp-1 text-[12px] text-muted">{ctx.issueTitle}</p>}
 											</button>
-											<span className="shrink-0 text-[11.5px] text-faint">{ctx.statusLabel}</span>
+																	<div className="flex shrink-0 items-center gap-1.5">
+																		<span className="text-[11.5px] text-faint">{ctx.statusLabel}</span>
+																		<a
+																			href={resolveApiUrl(`/traces?actor=${encodeURIComponent(actor.id)}`)} target="_blank" rel="noreferrer"
+																			data-collaborator-trace={actor.id} aria-label="查看完整轨迹" title="查看完整轨迹"
+																			className="inline-flex size-7 items-center justify-center rounded-[6px] text-muted transition-colors hover:bg-hover hover:text-ink"
+																		><Activity className="size-3.5" aria-hidden="true" /></a>
+																	</div>
 										</div>
 										<div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] leading-4 text-faint num-tabular">
 											{ctx.issueId && issuePill(ctx.issueId, true)}
